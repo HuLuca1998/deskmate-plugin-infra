@@ -1,0 +1,53 @@
+{
+  "id": "infra",
+  "name": "服务器与数据",
+  "description": "让 agent 安全地查服务器、MySQL 和 Redis：读的工具随便用，能改东西的只在主人打开「可操作」的连接上、每次都问主人。连接按项目勾选，项目设置里没勾的看不见。",
+  "version": "0.1.0",
+  "engines": {
+    "deskmate": "^2.3"
+  },
+  "main": "dist/main.js",
+  "ui": "dist/ui",
+  "permissions": {
+    "tools": true,
+    "context": true,
+    "freeTools": [
+      "infra_list",
+      "server_info",
+      "server_health",
+      "server_ps",
+      "server_ports",
+      "server_ls",
+      "server_read",
+      "server_grep",
+      "server_find",
+      "server_journal",
+      "docker_ps",
+      "docker_logs",
+      "docker_inspect",
+      "docker_stats",
+      "server_query",
+      "db_tables",
+      "db_schema",
+      "db_query",
+      "db_status",
+      "redis_info",
+      "redis_scan",
+      "redis_get"
+    ],
+    "alwaysAsk": [
+      "server_exec",
+      "db_execute"
+    ]
+  },
+  "contributes": {
+    "menu": [
+      {
+        "id": "main",
+        "title": "服务器与数据",
+        "icon": "server",
+        "page": "index.html"
+      }
+    ]
+  }
+}

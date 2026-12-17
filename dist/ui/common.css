@@ -1,0 +1,522 @@
+/**
+ * Deskmate 宿主主题变量兜底与基础控件规范（对齐 docs/rules/06-ui.md、07-color.md、08-motion.md）。
+ * 宿主运行时会经 postMessage 把当前主题的全部 CSS 变量写到 :root 上，这里只作未握手前的深浅兜底。
+ */
+
+:root {
+  color-scheme: dark;
+  --window: #0b0c10;
+  --surface-tool: #111319;
+  --background: #171921;
+  --card: #1f222c;
+  --popover: #272b37;
+  --foreground: #f2f4f8;
+  --card-foreground: #f2f4f8;
+  --popover-foreground: #f2f4f8;
+  --muted-foreground: #9ca3b8;
+  --text-placeholder: #737b92;
+  --text-disabled: #555c70;
+  --secondary: rgba(255, 255, 255, 0.08);
+  --accent: rgba(255, 255, 255, 0.13);
+  --border: #2a2e3b;
+  --border-strong: #373c4d;
+  --input: #34394a;
+  --primary: #5b93ff;
+  --primary-foreground: #091120;
+  --primary-text: #8bb4ff;
+  --primary-soft: rgba(91, 147, 255, 0.15);
+  --primary-hover: rgba(91, 147, 255, 0.23);
+  --primary-border: rgba(91, 147, 255, 0.44);
+  --ring: #5b93ff;
+  --ok: #4fd08b;
+  --ok-soft: rgba(79, 208, 139, 0.14);
+  --ok-border: rgba(79, 208, 139, 0.34);
+  --warn: #f5b94e;
+  --warn-soft: rgba(245, 185, 78, 0.14);
+  --warn-border: rgba(245, 185, 78, 0.34);
+  --destructive: #f87171;
+  --destructive-soft: rgba(248, 113, 113, 0.14);
+  --destructive-border: rgba(248, 113, 113, 0.34);
+  --info: #60a5fa;
+  --info-soft: rgba(96, 165, 250, 0.14);
+  --info-border: rgba(96, 165, 250, 0.34);
+  --scrim: rgba(0, 0, 0, 0.48);
+  --shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.56);
+  --radius: 10px;
+  --r-sm: max(4px, calc(var(--radius) * 0.6));
+  --r-md: max(6px, calc(var(--radius) * 0.8));
+  --r-lg: var(--radius);
+  /* 结构分隔线（栏与栏、头与身）：用宿主的 --group-ring 发丝线，无宿主变量时退回 --border */
+  --hairline: var(--group-ring, var(--border));
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 260ms;
+  --ease-out-soft: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-pop: cubic-bezier(0.2, 0.9, 0.25, 1.06);
+  --ease-move: cubic-bezier(0.32, 0, 0.18, 1);
+}
+
+:root[data-scheme="light"] {
+  color-scheme: light;
+  --window: #eceef3;
+  --surface-tool: #f2f4f8;
+  --background: #f7f8fa;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --foreground: #141824;
+  --card-foreground: #141824;
+  --popover-foreground: #141824;
+  --muted-foreground: #555e73;
+  --text-placeholder: #727b91;
+  --text-disabled: #9199ad;
+  --secondary: rgba(15, 23, 42, 0.055);
+  --accent: rgba(15, 23, 42, 0.095);
+  --border: #dfe3ec;
+  --border-strong: #c8cfdd;
+  --input: #cfd6e3;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --primary-text: #1d4ed8;
+  --primary-soft: rgba(37, 99, 235, 0.11);
+  --primary-hover: rgba(37, 99, 235, 0.18);
+  --primary-border: rgba(37, 99, 235, 0.38);
+  --ring: #2563eb;
+  --ok: #0f713f;
+  --ok-soft: rgba(15, 113, 63, 0.11);
+  --ok-border: rgba(15, 113, 63, 0.3);
+  --warn: #8a4b00;
+  --warn-soft: rgba(138, 75, 0, 0.11);
+  --warn-border: rgba(138, 75, 0, 0.3);
+  --destructive: #bd2323;
+  --destructive-soft: rgba(189, 35, 35, 0.11);
+  --destructive-border: rgba(189, 35, 35, 0.3);
+  --info: #1a56c4;
+  --info-soft: rgba(26, 86, 196, 0.11);
+  --info-border: rgba(26, 86, 196, 0.3);
+  --scrim: rgba(15, 23, 42, 0.28);
+  --shadow-dialog: 0 20px 60px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.09);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+input,
+textarea,
+.md-preview {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+button {
+  cursor: pointer;
+}
+
+input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/* 计数与时间：沿用界面字体 + 等宽数字，与 Deskmate 侧栏和会话列表保持一致 */
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 仅用于记忆 ID、项目 ID、代码片段 */
+.mono {
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 细滚动条（对齐 client/src/index.css） */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: transparent;
+  background-clip: content-box;
+}
+:hover::-webkit-scrollbar-thumb {
+  background-color: var(--accent);
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--muted-foreground);
+}
+
+/* 图标按钮（06-ui §5.1–5.5）：24px 密集 / 28px 工具栏默认 / 32px 主要 */
+.icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  transition:
+    transform calc(var(--dur-1) * 0.6) var(--ease-out-soft),
+    opacity var(--dur-1) ease-out,
+    background-color var(--dur-1) ease-out,
+    color var(--dur-1) ease-out,
+    border-color var(--dur-1) ease-out;
+}
+
+.icon-btn.xs {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-sm);
+}
+
+.icon-btn.md {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-lg);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+.icon-btn:active:not(:disabled) {
+  transition-duration: var(--dur-1);
+  transform: scale(0.92);
+}
+
+.icon-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.icon-btn.primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.icon-btn.primary:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.icon-btn.active {
+  background: var(--primary-soft);
+  color: var(--primary-text);
+  border-color: var(--primary-border);
+}
+
+.icon-btn.secondary {
+  background: var(--secondary);
+  color: var(--foreground);
+  border-color: var(--border);
+}
+
+.icon-btn.secondary:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--border-strong);
+}
+
+.icon-btn.destructive {
+  background: var(--destructive-soft);
+  color: var(--destructive);
+  border-color: var(--destructive-border);
+}
+
+.icon-btn.destructive:hover:not(:disabled) {
+  opacity: 0.88;
+  background: var(--destructive-soft);
+  color: var(--destructive);
+}
+
+/* 对话框决策文字按钮（06-ui §5.3：只用于永久删除等后果决策确认框） */
+.text-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    transform calc(var(--dur-1) * 0.6) var(--ease-out-soft),
+    opacity var(--dur-1) ease-out,
+    background-color var(--dur-1) ease-out;
+}
+
+.text-btn:active:not(:disabled) {
+  transition-duration: var(--dur-1);
+  transform: scale(0.97);
+}
+
+.text-btn.destructive {
+  background: var(--destructive);
+  border-color: transparent;
+  color: var(--primary-foreground);
+}
+
+.text-btn:hover:not(:disabled) {
+  background: var(--accent);
+}
+.text-btn.destructive:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--destructive);
+}
+
+/* 开关控件：纯 transform 滑块 */
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--secondary);
+  transition:
+    background-color var(--dur-1) ease-out,
+    border-color var(--dur-1) ease-out;
+}
+
+.switch[aria-checked="true"] {
+  background: var(--primary);
+  border-color: transparent;
+}
+
+.switch-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--foreground);
+  transform: translateX(0);
+  transition: transform var(--dur-2) var(--ease-pop);
+}
+
+.switch[aria-checked="true"] .switch-thumb {
+  background: var(--primary-foreground);
+  transform: translateX(16px);
+}
+
+.v-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-strong);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+/* 骨架占位（只动 opacity，08-motion §1） */
+.skel-bar,
+.skel-nav,
+.skel-pill {
+  background: var(--secondary);
+  border-radius: var(--r-sm);
+  animation: dm-breathe 1.8s ease-in-out infinite;
+}
+
+/* 模态层与 Toast：固定定位，脱离三栏网格流，避免产生多余行轨 */
+.modal-root {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: fade-in var(--dur-2) var(--ease-out-soft) backwards;
+}
+
+.modal-card {
+  width: min(400px, 100%);
+  background: var(--popover);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-dialog);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: pop-in var(--dur-3) var(--ease-pop) backwards;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--popover-foreground);
+}
+
+.modal-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  line-height: 1.55;
+}
+
+.modal-list {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.modal-skip-item {
+  padding: 6px 9px;
+  border-radius: var(--r-sm);
+  background: var(--surface-tool);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.modal-skip-item b {
+  display: block;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.modal-skip-item span {
+  color: var(--destructive);
+  font-size: 11px;
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.toast-region {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  max-width: 360px;
+  padding: 9px 13px;
+  border-radius: var(--r-md);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-dialog);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  animation: toast-in var(--dur-2) var(--ease-out-soft) backwards;
+}
+
+.toast.warn {
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.toast.danger {
+  border-color: var(--destructive-border);
+  color: var(--destructive);
+}
+
+.toast.ok {
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes dm-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: var(--dur-1) !important;
+    transition-duration: var(--dur-1) !important;
+  }
+  .skel-bar, .skel-nav, .skel-pill { animation: dm-breathe 1.8s ease-in-out infinite !important; }
+  .icon-btn:active, .text-btn:active { transform: none !important; }
+}

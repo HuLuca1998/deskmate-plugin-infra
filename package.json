@@ -1,0 +1,15 @@
+{
+  "name": "deskmate-plugin-infra",
+  "version": "0.1.0",
+  "description": "Servers & Data plugin for Deskmate: agents read servers, MySQL and Redis safely; operating needs the owner's OK every time",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test \"src/**/*.test.ts\" \"ui/**/*.test.ts\"",
+    "mutate": "node scripts/test-mutations.mjs",
+    "fixture": "docker compose -f fixture/compose.yml up -d --wait && docker compose -f fixture/compose.yml exec -T redis sh /seed.sh && docker compose -f fixture/compose.yml exec -T redis sh /box-seed.sh && docker compose -f fixture/compose.yml exec -T box-alpine sh /seed.sh",
+    "fixture:down": "docker compose -f fixture/compose.yml down -v",
+    "it": "node --test --test-timeout=60000 src/it/*.it.ts"
+  }
+}

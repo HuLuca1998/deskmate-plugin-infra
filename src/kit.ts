@@ -1,0 +1,249 @@
+/**
+ * 工具共用的部件：认来处（本项目勾了哪些连接）、按名字找连接、开连接、给 AI 的结果长什么样（adr-032 §6）。
+ * 给 AI 看的话用英文，给主人看的（记录、页面）用中文。
+ */
+import net from "node:net";
+import type { Audit } from "./audit.ts";
+import { type MysqlSession, mysqlConnect } from "./mysql.ts";
+import { type RedisSession, redisConnect } from "./redis.ts";
+import { type Link, type SshTarget, sshRun, sshTunnel, tcpConnect } from "./ssh.ts";
+import type { ConnStore, Role } from "./store.ts";
+import { type Conn, InputError, type Kind, type MysqlConn, type Origin, type RedisConn, type ServerConn } from "./types.ts";
+
+export interface ToolResult {
+  content: { type: "text"; text: string }[];
+  isError?: boolean;
+}
+
+export interface ToolSpec {
+  name: string;
+  title: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  effect: "read" | "outward";
+  run(args: Record<string, unknown>, call: { origin?: unknown }): Promise<ToolResult>;
+}
+
+/** 外面能换掉的：测试里用假的 ssh、假的连接 */
+export interface Env {
+  store: ConnStore;
+  audit: Audit;
+  ssh: typeof sshRun;
+  tunnel: typeof sshTunnel;
+  tcp: typeof tcpConnect;
+}
+
+export const OUT = { default: 32 * 1024, max: 64 * 1024 };
+
+/** 一个工具一次干活的结果：text 给 AI；summary 进记录 */
+export interface Done {
+  text: string;
+  truncated?: boolean;
+}
+
+const rec = (v: unknown): Record<string, unknown> | undefined =>
+  typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+
+export function originOf(call: { origin?: unknown }): Origin {
+  const r = rec(call.origin);
+  const s = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const resources = Array.isArray(r?.resources) ? r.resources.filter((x): x is string => typeof x === "string") : [];
+  const session = s(r?.session);
+  const project = s(r?.project);
+  return { ...(session ? { session } : {}), ...(project ? { project } : {}), resources };
+}
+
+export const NO_CONNECTIONS =
+  "No connections are enabled for this project. The owner chooses them in the project's settings (Resources section); connections not checked there are invisible here.";
+
+/** 这个来处看得见的连接：本项目勾了的，按名字排 */
+export function visible(env: Env, o: Origin): Conn[] {
+  const ids = new Set(o.resources);
+  return env.store
+    .list()
+    .filter((c) => ids.has(c.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** 按名字找连接；不在本项目的说「没有」，不透露它存在 */
+export function pick<K extends Kind>(env: Env, o: Origin, name: unknown, kinds: K[]): Extract<Conn, { kind: K }> {
+  const list = visible(env, o);
+  if (list.length === 0) throw new InputError(NO_CONNECTIONS);
+  const want = list.filter((c) => (kinds as Kind[]).includes(c.kind));
+  const names = want.map((c) => c.name).join(", ") || "(none)";
+  if (typeof name !== "string" || !name) {
+    if (want.length === 1) return check(want[0] as Extract<Conn, { kind: K }>);
+    throw new InputError(`Say which connection ("connection"). Available: ${names}`);
+  }
+  const c = want.find((x) => x.name === name);
+  if (!c) throw new InputError(`No connection named "${name}" here. Available: ${names}`);
+  return check(c as Extract<Conn, { kind: K }>);
+}
+
+function check<C extends Conn>(c: C): C {
+  if (c.disabled) throw new InputError(`Connection "${c.name}" is disabled by the owner.`);
+  return c;
+}
+
+export function needOperate(c: Conn) {
+  if (c.mode !== "operate")
+    throw new InputError(
+      `Connection "${c.name}" is read-only. Use the read tools, or ask the owner to switch it to operate mode in the Servers & Data page.`,
+    );
+}
+
+/** 截到 max 个字（按字符），截了的在末尾说清楚怎么拿后面的 */
+export function clip(text: string, max: number, hint = "narrow the request (tail / offset / grep / filters)"): { text: string; truncated: boolean } {
+  if (text.length <= max) return { text, truncated: false };
+  return { text: `${text.slice(0, max)}\n… [truncated at ${Math.round(max / 1024)}KB; ${hint}]`, truncated: true };
+}
+
+/** 制表符表格：格里的制表符、换行换成空格 */
+export function table(cols: string[], rows: (string | number | null | undefined)[][]): string {
+  const cellOf = (v: string | number | null | undefined) =>
+    v === null || v === undefined ? "NULL" : String(v).replace(/[\t\r\n]+/g, " ");
+  return [cols.join("\t"), ...rows.map((r) => r.map(cellOf).join("\t"))].join("\n");
+}
+
+export const int = (v: unknown, def: number, min: number, max: number): number => {
+  const n = typeof v === "string" && v.trim() ? Number(v) : v;
+  if (typeof n !== "number" || !Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+};
+
+export const optStr = (v: unknown, max = 1000): string | undefined =>
+  typeof v === "string" && v.trim() ? v.slice(0, max) : undefined;
+
+export const reqStr = (v: unknown, label: string, max = 4096): string => {
+  if (typeof v !== "string" || !v.trim()) throw new InputError(`"${label}" is required`);
+  if (v.length > max) throw new InputError(`"${label}" is too long (max ${max})`);
+  return v;
+};
+
+/** 服务器的 ssh 目标：可操作的工具用操作账号（没配就用同一个） */
+export function sshTarget(c: ServerConn, role: Role): SshTarget {
+  const op = role === "op";
+  const user = op ? (c.opUser ?? c.user) : c.user;
+  const identityFile = op ? (c.opIdentityFile ?? c.identityFile) : c.identityFile;
+  return { host: c.host, ...(c.port ? { port: c.port } : {}), ...(user ? { user } : {}), ...(identityFile ? { identityFile } : {}) };
+}
+
+/** 数据库、Redis 的底层流：直连，或经过某台服务器的隧道（隧道总用那台服务器的读账号） */
+export async function linkTo(env: Env, c: MysqlConn | RedisConn): Promise<Link> {
+  if (!c.via) return env.tcp(c.host, c.port);
+  const via = env.store.get(c.via);
+  if (!via || via.kind !== "server") throw new InputError(`Connection "${c.name}" goes through a server that no longer exists.`);
+  return env.tunnel(sshTarget(via, "read"), c.host, c.port);
+}
+
+/** TLS 的 SNI 只能是域名，IP 不给 */
+const serverName = (host: string) => (net.isIP(host) ? {} : { servername: host });
+
+async function withReason<T>(link: Link, p: Promise<T>): Promise<T> {
+  try {
+    return await p;
+  } catch (e) {
+    const why = await link.reason();
+    throw why ? new Error(why) : e;
+  }
+}
+
+export async function openMysql(env: Env, c: MysqlConn, role: Role): Promise<MysqlSession> {
+  const op = role === "op" && !!c.opUser;
+  const link = await linkTo(env, c);
+  return withReason(
+    link,
+    mysqlConnect({
+      stream: link.stream,
+      user: op ? (c.opUser as string) : c.user,
+      password: await env.store.password(c.id, op ? "op" : "read"),
+      ...(c.database ? { database: c.database } : {}),
+      tls: c.tls,
+      ...serverName(c.host),
+    }),
+  );
+}
+
+export async function openRedis(env: Env, c: RedisConn, role: Role): Promise<RedisSession> {
+  const op = role === "op" && !!c.opUser;
+  const link = await linkTo(env, c);
+  const user = op ? c.opUser : c.user;
+  return withReason(
+    link,
+    redisConnect({
+      stream: link.stream,
+      ...(user ? { user } : {}),
+      password: await env.store.password(c.id, op ? "op" : "read"),
+      db: c.db,
+      tls: c.tls !== "off",
+      ...serverName(c.host),
+    }),
+  );
+}
+
+/** 一个干活的函数包成工具：认来处、计时、记录、把出错变成 AI 看得懂的结果 */
+export function tool(
+  env: Env,
+  spec: Omit<ToolSpec, "run">,
+  work: (args: Record<string, unknown>, o: Origin) => Promise<Done & { conn?: Conn; summary?: string }>,
+): ToolSpec {
+  return {
+    ...spec,
+    async run(args, call) {
+      const o = originOf(call);
+      const at = Date.now();
+      let conn: Conn | undefined;
+      let summary = "";
+      try {
+        const r = await work(args, o);
+        conn = r.conn;
+        summary = r.summary ?? "";
+        const head = conn ? `[${conn.name} · ${Date.now() - at}ms${r.truncated ? " · truncated" : ""}]\n` : "";
+        const text = head + r.text;
+        log(env, spec.name, args, o, at, { ok: true, conn, summary, text, truncated: !!r.truncated });
+        return { content: [{ type: "text", text }] };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const c = typeof args.connection === "string" ? env.store.byName(args.connection) : undefined;
+        log(env, spec.name, args, o, at, { ok: false, conn: c && o.resources.includes(c.id) ? c : undefined, summary, text: msg, truncated: false });
+        return { content: [{ type: "text", text: `Error: ${msg}` }], isError: true };
+      }
+    },
+  };
+}
+
+function log(
+  env: Env,
+  tool: string,
+  args: Record<string, unknown>,
+  o: Origin,
+  at: number,
+  r: { ok: boolean; conn: Conn | undefined; summary: string; text: string; truncated: boolean },
+) {
+  env.audit.write({
+    id: env.audit.newId(at),
+    at,
+    tool,
+    ...(r.conn ? { conn: r.conn.id, connName: r.conn.name } : {}),
+    ...(o.session ? { session: o.session } : {}),
+    ...(o.project ? { project: o.project } : {}),
+    summary: (r.summary || summarize(args)).slice(0, 300),
+    args,
+    ok: r.ok,
+    ...(r.ok ? {} : { error: r.text.slice(0, 500) }),
+    ms: Date.now() - at,
+    size: r.text.length,
+    truncated: r.truncated,
+    output: r.text,
+  });
+}
+
+/** 参数里最能代表这次在干嘛的那个 */
+function summarize(args: Record<string, unknown>): string {
+  for (const k of ["command", "sql", "argv", "path", "pattern", "key", "match", "container", "unit", "tables"]) {
+    const v = args[k];
+    if (typeof v === "string" && v) return v;
+    if (Array.isArray(v)) return v.map(String).join(" ");
+  }
+  return "";
+}

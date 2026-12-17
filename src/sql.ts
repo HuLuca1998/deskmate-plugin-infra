@@ -1,0 +1,188 @@
+/**
+ * SQL 的切分与只读判定（adr-032 §5.2，照搬 acpp datasource/split.go、allow.go）。
+ * 这是闸门不是边界：真边界是读账号的授权，和 START TRANSACTION READ ONLY。
+ */
+
+/** 从引号起点扫到闭合引号之后；没闭合回字符串末尾，残缺的交给数据库报错 */
+function scanQuoted(s: string, start: number): number {
+  const q = s[start];
+  for (let i = start + 1; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\" && q !== "`") i++;
+    else if (c === q) {
+      if (s[i + 1] === q) {
+        i++;
+        continue;
+      }
+      return i + 1;
+    }
+  }
+  return s.length;
+}
+
+const skipLine = (s: string, i: number) => {
+  const j = s.indexOf("\n", i);
+  return j < 0 ? s.length : j;
+};
+
+const skipBlock = (s: string, i: number) => {
+  const j = s.indexOf("*/", i + 2);
+  return j < 0 ? s.length : j + 2;
+};
+
+/** `--` 后面跟空白或行尾才是注释，`a--b` 里是两个减号 */
+const dashComment = (s: string, i: number) =>
+  s.startsWith("--", i) && (i + 2 >= s.length || " \t\r\n".includes(s[i + 2] as string));
+
+function parseDelimiter(s: string): { delim: string; skip: number } | undefined {
+  const m = /^delimiter[ \t]+([^\r\n]+)/i.exec(s);
+  const d = m?.[1]?.trim();
+  return m && d ? { delim: d, skip: m[0].length } : undefined;
+}
+
+/** 按分隔符切成多条；认引号、三种注释（/*! *\/ 版本化注释保留）、DELIMITER 指令 */
+export function splitSql(script: string): string[] {
+  const out: string[] = [];
+  let buf = "";
+  let delim = ";";
+  const flush = () => {
+    const t = buf.trim();
+    if (t) out.push(t);
+    buf = "";
+  };
+  for (let i = 0; i < script.length; ) {
+    if (buf.trim() === "") {
+      const d = parseDelimiter(script.slice(i));
+      if (d) {
+        delim = d.delim;
+        buf = "";
+        i += d.skip;
+        continue;
+      }
+    }
+    const c = script[i] as string;
+    if (c === "'" || c === '"' || c === "`") {
+      const j = scanQuoted(script, i);
+      buf += script.slice(i, j);
+      i = j;
+    } else if (c === "-" && dashComment(script, i)) i = skipLine(script, i);
+    else if (c === "#") i = skipLine(script, i);
+    else if (c === "/" && script.startsWith("/*", i)) {
+      const j = skipBlock(script, i);
+      buf += script.startsWith("/*!", i) ? script.slice(i, j) : " ";
+      i = j;
+    } else if (script.startsWith(delim, i)) {
+      flush();
+      i += delim.length;
+    } else {
+      buf += c;
+      i++;
+    }
+  }
+  flush();
+  return out;
+}
+
+/** 去掉字符串和注释，只留骨架；反引号里的标识符保留内容 */
+export function stripLiterals(s: string): string {
+  let b = "";
+  for (let i = 0; i < s.length; ) {
+    const c = s[i] as string;
+    if (c === "'" || c === '"') {
+      b += " ";
+      i = scanQuoted(s, i);
+    } else if (c === "`") {
+      const j = scanQuoted(s, i);
+      b += s.slice(i + 1, Math.max(j - 1, i + 1)).replaceAll("``", "`");
+      i = j;
+    } else if (c === "-" && dashComment(s, i)) i = skipLine(s, i);
+    else if (c === "#") i = skipLine(s, i);
+    else if (c === "/" && s.startsWith("/*", i)) {
+      b += " ";
+      i = skipBlock(s, i);
+    } else {
+      b += c;
+      i++;
+    }
+  }
+  return b;
+}
+
+export function firstWord(stmt: string): string {
+  let s = stmt.replace(/^[\s(]+/, "");
+  while (s.startsWith("/*")) {
+    const end = s.indexOf("*/");
+    if (end < 0) return "";
+    s = s.slice(end + 2).replace(/^[\s(]+/, "");
+  }
+  return (/^[^\s(;]+/.exec(s)?.[0] ?? "").toLowerCase();
+}
+
+const isIdent = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
+
+function hasWord(bare: string, word: string): boolean {
+  for (let i = 0; ; ) {
+    const j = bare.indexOf(word, i);
+    if (j < 0) return false;
+    if (!isIdent(bare[j - 1]) && !isIdent(bare[j + word.length])) return true;
+    i = j + word.length;
+  }
+}
+
+/** 首关键字只认这些；CALL 刻意不在里面——存储过程里干什么，从调用点看不出来 */
+const READ_HEADS = new Set(["select", "show", "desc", "describe", "explain", "values", "table", "help"]);
+const WRITE_WORDS = ["insert", "update", "delete", "replace", "merge", "create", "drop", "alter", "truncate", "grant"];
+
+/**
+ * 一条语句是不是只查不改；不是的回理由（给 AI 看，英文）。
+ * 另外拦：INTO OUTFILE / DUMPFILE / @变量（写服务器文件或会话状态）、FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE（锁生产的行）。
+ */
+export function readOnlyProblem(stmt: string): string | undefined {
+  const head = firstWord(stmt);
+  const bare = stripLiterals(stmt).toLowerCase();
+  if (head === "with") {
+    const w = WRITE_WORDS.find((k) => hasWord(bare, k));
+    if (w) return `WITH ... ${w.toUpperCase()} changes data`;
+  } else if (!READ_HEADS.has(head)) {
+    return `${head ? head.toUpperCase() : "this statement"} is not a read-only statement (allowed: SELECT, SHOW, DESC, EXPLAIN, VALUES, TABLE, WITH ... SELECT)`;
+  }
+  if (hasWord(bare, "into")) return "SELECT ... INTO is not allowed in read-only queries";
+  if (/\bfor\s+(update|share)\b/.test(bare) || /\block\s+in\s+share\s+mode\b/.test(bare))
+    return "locking reads (FOR UPDATE / FOR SHARE) are not allowed in read-only queries";
+  return undefined;
+}
+
+/** 表位置（FROM/JOIN/INTO/UPDATE/TABLE 之后）上明写的 `库.` 限定名 */
+export function qualifiedDatabases(stmt: string): string[] {
+  const s = stripLiterals(stmt).replace(/\s*\.\s*/g, ".");
+  const tokens = s.match(/[A-Za-z0-9_$-][A-Za-z0-9_$.-]*/g) ?? [];
+  const out: string[] = [];
+  const kw = new Set(["from", "join", "into", "update", "table"]);
+  for (let i = 0; i + 1 < tokens.length; i++) {
+    if (!kw.has((tokens[i] as string).toLowerCase())) continue;
+    const next = tokens[i + 1] as string;
+    const dot = next.indexOf(".");
+    if (dot <= 0 || /^[0-9]/.test(next)) continue;
+    out.push(next.slice(0, dot));
+  }
+  return out;
+}
+
+/** 连接钉了库时，拒绝明写别的库；系统库（看状态要用）放行 */
+const SYSTEM_DBS = new Set(["information_schema", "performance_schema", "sys", "mysql"]);
+export function crossDatabaseProblem(stmt: string, bound: string | undefined): string | undefined {
+  if (!bound) return undefined;
+  for (const db of qualifiedDatabases(stmt)) {
+    const low = db.toLowerCase();
+    if (low !== bound.toLowerCase() && !SYSTEM_DBS.has(low))
+      return `this connection is bound to database "${bound}"; "${db}." is not allowed`;
+  }
+  return undefined;
+}
+
+/** 反引号引一个标识符 */
+export const quoteIdent = (name: string) => `\`${name.replaceAll("`", "``")}\``;
+
+/** 单引号引一个字符串（只用于我们自己拼的元数据查询） */
+export const quoteString = (s: string) =>
+  `'${s.replaceAll("\\", "\\\\").replaceAll("'", "''").replaceAll("\0", "\\0")}'`;
