@@ -1,8 +1,9 @@
 import { connect } from "/__deskmate/sdk.js";
-import { connOf, draftOf, fieldsFor, slugName, todayKey } from "./logic.js";
-import { renderApp, renderConfirm } from "./view.js";
+import { connOf, draftOf, fieldsFor, isDirty, slugName, switchKind, todayKey } from "./logic.js";
+import { renderApp, renderConfirm, renderEditor } from "./view.js";
 const app = document.getElementById("app");
 const modal = document.getElementById("modal-root");
+const dialogRoot = document.getElementById("dialog-root");
 const toasts = document.getElementById("toast-root");
 let ctx;
 let confirmRun;
@@ -14,7 +15,6 @@ const state = {
     testing: {},
     expanded: {},
     editor: null,
-    addMenu: false,
     sshHosts: [],
     log: {
         days: [],
@@ -54,23 +54,29 @@ function render() {
         active.selectionStart,
         active.selectionEnd
     ] : undefined;
+    const btn = !key && active && app.contains(active) && active.dataset?.act ? actSelector(active) : undefined;
     const scroll = [
-        ...app.querySelectorAll(".main, .editor-body")
+        ...document.querySelectorAll(".main, .editor-body")
     ].map((el)=>el.scrollTop);
     app.innerHTML = renderApp(state);
+    syncDialog();
     [
-        ...app.querySelectorAll(".main, .editor-body")
+        ...document.querySelectorAll(".main, .editor-body")
     ].forEach((el, i)=>{
         el.scrollTop = scroll[i] ?? 0;
     });
     if (reveal) {
-        app.querySelector(reveal)?.scrollIntoView({
+        document.querySelector(reveal)?.scrollIntoView({
             block: "nearest"
         });
         reveal = undefined;
     }
-    if (key) {
-        const el = app.querySelector(key.startsWith("pw:") ? `[data-pw="${key.slice(3)}"]` : `[data-field="${key}"]`);
+    if (btn) app.querySelector(btn)?.focus({
+        preventScroll: true
+    });
+    const live = state.editor ? dialogRoot.querySelector(".dlg-backdrop:not(.closing)") : app;
+    if (key && live) {
+        const el = live.querySelector(key.startsWith("pw:") ? `[data-pw="${key.slice(3)}"]` : `[data-field="${key}"]`);
         if (el) {
             el.focus({
                 preventScroll: true
@@ -83,6 +89,77 @@ function render() {
             }
         }
     }
+}
+function actSelector(el) {
+    return [
+        "act",
+        "id",
+        "kind",
+        "tab"
+    ].filter((k)=>el.dataset[k]).map((k)=>`[data-${k}="${CSS.escape(el.dataset[k])}"]`).join("");
+}
+let opener;
+let closing;
+function syncDialog() {
+    const e = state.editor;
+    let shell = dialogRoot.querySelector(".dlg-backdrop:not(.closing)");
+    if (!e) {
+        if (shell) closeDialogShell(shell);
+        return;
+    }
+    if (!shell) {
+        shell = document.createElement("div");
+        shell.className = "dlg-backdrop";
+        shell.innerHTML = '<div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title"></div>';
+        dialogRoot.appendChild(shell);
+    }
+    app.inert = true;
+    shell.firstElementChild.innerHTML = renderEditor(state, e);
+}
+function closeDialogShell(shell) {
+    app.inert = false;
+    shell.inert = true;
+    shell.classList.add("closing");
+    const gone = ()=>{
+        clearTimeout(closing);
+        shell.remove();
+    };
+    shell.addEventListener("animationend", (ev)=>ev.target === shell && gone());
+    closing = setTimeout(gone, 400);
+    const o = opener;
+    opener = undefined;
+    if (!o) return;
+    (app.querySelector(o) ?? app.querySelector('[data-act="new"]'))?.focus({
+        preventScroll: true
+    });
+}
+function focusables(root) {
+    return [
+        ...root.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')
+    ].filter((el)=>el.tabIndex >= 0 && el.offsetParent !== null);
+}
+function topLayer() {
+    return modal.querySelector(".modal-card") ?? dialogRoot.querySelector(".dlg-backdrop:not(.closing) .dlg");
+}
+const dirty = (e)=>isDirty(e, e.initial);
+function dismissEditor(askFirst) {
+    const e = state.editor;
+    if (!e) return;
+    if (askFirst && dirty(e)) {
+        ask({
+            title: "放弃没保存的修改？",
+            desc: "这次填的内容不会保存。",
+            ok: "放弃",
+            cancel: "继续编辑",
+            danger: true
+        }, async ()=>{
+            state.editor = null;
+            render();
+        });
+        return;
+    }
+    state.editor = null;
+    render();
 }
 async function loadConns() {
     try {
@@ -117,12 +194,16 @@ async function loadLog() {
     }
     render();
 }
-function openEditor(kind, c) {
-    state.addMenu = false;
+function openEditor(kind, from, c) {
+    const draft = draftOf(c, kind);
+    opener = actSelector(from);
     state.editor = {
         isNew: !c,
         kind,
-        draft: draftOf(c, kind),
+        draft,
+        initial: {
+            ...draft
+        },
         pw: {
             read: "",
             op: ""
@@ -135,7 +216,7 @@ function openEditor(kind, c) {
         saving: false
     };
     render();
-    if (!c) app.querySelector("#f-name")?.focus();
+    dialogRoot.querySelector("#f-name")?.focus();
 }
 function passwordsOf(e) {
     const out = {};
@@ -179,7 +260,7 @@ async function saveEditor() {
     } catch (err) {
         e.saving = false;
         e.error = msg(err);
-        reveal = ".editor .form-error";
+        reveal = ".dlg .form-error";
         render();
     }
 }
@@ -199,7 +280,7 @@ async function testDraft() {
         e.error = msg(err);
     }
     e.testing = false;
-    reveal = e.error ? ".editor .form-error" : ".editor .probe";
+    reveal = e.error ? ".dlg .form-error" : ".dlg .probe";
     if (state.editor === e) render();
 }
 async function testSaved(id) {
@@ -217,14 +298,20 @@ async function testSaved(id) {
     delete state.testing[id];
     render();
 }
+let beforeConfirm = null;
 function ask(c, run) {
     confirmRun = run;
+    beforeConfirm = document.activeElement;
     modal.innerHTML = renderConfirm(c);
-    modal.querySelector('[data-act="confirm-ok"]')?.focus();
+    modal.querySelector(c.danger ? '[data-act="confirm-cancel"].text-btn' : '[data-act="confirm-ok"]')?.focus();
 }
 function closeConfirm() {
     confirmRun = undefined;
     modal.innerHTML = "";
+    if (beforeConfirm?.isConnected) beforeConfirm.focus({
+        preventScroll: true
+    });
+    beforeConfirm = null;
 }
 async function openLogDetail(id) {
     try {
@@ -241,24 +328,43 @@ async function openLogDetail(id) {
 const actions = {
     tab: (el)=>{
         state.tab = el.dataset.tab === "log" ? "log" : "conns";
-        state.addMenu = false;
         render();
         if (state.tab === "log") void loadLog();
     },
-    "add-menu": ()=>{
-        state.addMenu = !state.addMenu;
-        render();
-        if (state.addMenu) app.querySelector(".menu-item")?.focus();
-    },
-    new: (el)=>openEditor(el.dataset.kind ?? "server"),
+    new: (el)=>openEditor(el.dataset.kind ?? "server", el),
     edit: (el)=>{
         const c = state.conns.find((x)=>x.id === el.dataset.id);
-        if (c) openEditor(c.kind, c);
+        if (c) openEditor(c.kind, el, c);
     },
-    "close-editor": ()=>{
-        state.editor = null;
+    kind: (el)=>{
+        const e = state.editor;
+        const to = el.dataset.kind;
+        if (!e?.isNew || !to || to === e.kind) return;
+        const next = switchKind(e, to);
+        const initial = switchKind({
+            kind: e.kind,
+            draft: e.initial,
+            pw: {
+                read: "",
+                op: ""
+            },
+            clear: {
+                read: false,
+                op: false
+            }
+        }, to).draft;
+        state.editor = {
+            ...e,
+            ...next,
+            initial,
+            probe: undefined,
+            error: undefined
+        };
         render();
+        dialogRoot.querySelector(`[data-act="kind"][data-kind="${to}"]`)?.focus();
     },
+    dismiss: ()=>dismissEditor(true),
+    "cancel-editor": ()=>dismissEditor(false),
     mode: (el)=>{
         if (!state.editor) return;
         state.editor.draft.mode = el.dataset.mode === "operate" ? "operate" : "read";
@@ -348,27 +454,24 @@ const actions = {
 function bind() {
     document.addEventListener("click", (ev)=>{
         const target = ev.target;
-        const el = target.closest("[data-act]");
-        if (el?.dataset.act === "confirm-cancel" && target.closest("[data-stop]") && !target.closest("button")) return;
-        if (!el) {
-            if (state.addMenu && !target.closest(".add-wrap")) {
-                state.addMenu = false;
-                render();
-            }
+        if (target.classList.contains("dlg-backdrop") && !target.classList.contains("closing")) {
+            if (state.editor && !dirty(state.editor)) dismissEditor(false);
             return;
         }
-        if (state.addMenu && el.dataset.act !== "add-menu" && el.dataset.act !== "new") state.addMenu = false;
+        const el = target.closest("[data-act]");
+        if (el?.dataset.act === "confirm-cancel" && target.closest("[data-stop]") && !target.closest("button")) return;
+        if (!el) return;
         const fn = actions[el.dataset.act ?? ""];
         if (fn) {
             ev.preventDefault();
             void fn(el);
         }
     });
-    app.addEventListener("submit", (ev)=>{
+    dialogRoot.addEventListener("submit", (ev)=>{
         ev.preventDefault();
         void saveEditor();
     });
-    app.addEventListener("input", (ev)=>{
+    dialogRoot.addEventListener("input", (ev)=>{
         const el = ev.target;
         const e = state.editor;
         if (!e) return;
@@ -387,7 +490,7 @@ function bind() {
         state.log.detail = null;
         void loadLog();
     });
-    app.addEventListener("focusout", (ev)=>{
+    dialogRoot.addEventListener("focusout", (ev)=>{
         const el = ev.target;
         if (el.dataset.field === "name" && state.editor) {
             const slug = slugName(el.value);
@@ -398,15 +501,42 @@ function bind() {
         }
     });
     document.addEventListener("keydown", (ev)=>{
+        if (ev.key === "Tab") {
+            const layer = topLayer();
+            if (!layer) return;
+            const list = focusables(layer);
+            if (!list.length) return;
+            const first = list[0];
+            const last = list[list.length - 1];
+            const at = document.activeElement;
+            if (!at || !layer.contains(at)) {
+                ev.preventDefault();
+                (ev.shiftKey ? last : first).focus();
+            } else if (ev.shiftKey && at === first) {
+                ev.preventDefault();
+                last.focus();
+            } else if (!ev.shiftKey && at === last) {
+                ev.preventDefault();
+                first.focus();
+            }
+            return;
+        }
+        if ((ev.key === "ArrowLeft" || ev.key === "ArrowRight") && ev.target.dataset?.act === "kind") {
+            const btns = [
+                ...dialogRoot.querySelectorAll('[data-act="kind"]')
+            ];
+            const i = btns.indexOf(ev.target);
+            const next = btns[(i + (ev.key === "ArrowRight" ? 1 : btns.length - 1)) % btns.length];
+            if (next) {
+                ev.preventDefault();
+                actions.kind?.(next);
+            }
+            return;
+        }
         if (ev.key !== "Escape") return;
         if (modal.innerHTML) closeConfirm();
-        else if (state.addMenu) {
-            state.addMenu = false;
-            render();
-        } else if (state.editor) {
-            state.editor = null;
-            render();
-        } else if (state.log.detail) {
+        else if (state.editor) dismissEditor(true);
+        else if (state.log.detail) {
             state.log.detail = null;
             render();
         }

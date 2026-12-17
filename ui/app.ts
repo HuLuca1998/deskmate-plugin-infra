@@ -1,11 +1,12 @@
 /**
  * 「服务器与数据」页：连接的增删改、测试、只读 / 可操作，和调用记录。状态在这，画法在 view.ts。
+ * 添加、编辑是居中弹窗（#dialog-root，不压右下角的悬浮栏）；确认框在它上面一层（#modal-root）。
  * 都经 ctx.call 调插件的命令（插件接口 3.0：有调用才起进程）；命令改了连接推 infra.changed，有新调用推 infra.logged。
  */
 // @ts-expect-error 由 Deskmate 插件宿主在运行时提供
 import { connect } from "/__deskmate/sdk.js";
-import { type ConnView, connOf, draftOf, fieldsFor, type Kind, type LogEntry, type LogLine, type ProbeResult, slugName, todayKey } from "./logic.ts";
-import { type Editor, renderApp, renderConfirm, type State } from "./view.ts";
+import { type ConnView, connOf, draftOf, fieldsFor, isDirty, type Kind, type LogEntry, type LogLine, type ProbeResult, slugName, switchKind, todayKey } from "./logic.ts";
+import { type Editor, renderApp, renderConfirm, renderEditor, type State } from "./view.ts";
 
 interface HostTheme {
   scheme: "light" | "dark";
@@ -20,6 +21,7 @@ interface PageContext {
 
 const app = document.getElementById("app") as HTMLElement;
 const modal = document.getElementById("modal-root") as HTMLElement;
+const dialogRoot = document.getElementById("dialog-root") as HTMLElement;
 const toasts = document.getElementById("toast-root") as HTMLElement;
 let ctx: PageContext;
 let confirmRun: (() => Promise<void>) | undefined;
@@ -32,7 +34,6 @@ const state: State = {
   testing: {},
   expanded: {},
   editor: null,
-  addMenu: false,
   sshHosts: [],
   log: { days: [], day: todayKey(), conn: "", failedOnly: false, entries: [], loaded: false, detail: null },
 };
@@ -64,23 +65,29 @@ function toast(text: string, level: "ok" | "warn" | "danger" | "info" = "info") 
 /** 下一次重画后要滚到看得见的元素 */
 let reveal: string | undefined;
 
-/** 重画整页；正在输入的框保住焦点和光标 */
+/** 重画整页和开着的弹窗；正在输入的框保住焦点和光标 */
 function render() {
   const active = document.activeElement as HTMLInputElement | null;
   const key = active?.dataset?.field ?? (active?.dataset?.pw ? `pw:${active.dataset.pw}` : undefined);
   const sel = key && "selectionStart" in active! ? [active!.selectionStart, active!.selectionEnd] : undefined;
-  const scroll = [...app.querySelectorAll<HTMLElement>(".main, .editor-body")].map((el) => el.scrollTop);
+  // 焦点在按钮上（比如刚关了弹窗、回到「+」）：重画后按 data-act / data-id / data-kind / data-tab 找回同一个
+  const btn = !key && active && app.contains(active) && active.dataset?.act ? actSelector(active) : undefined;
+  const scroll = [...document.querySelectorAll<HTMLElement>(".main, .editor-body")].map((el) => el.scrollTop);
   app.innerHTML = renderApp(state);
-  [...app.querySelectorAll<HTMLElement>(".main, .editor-body")].forEach((el, i) => {
+  syncDialog();
+  [...document.querySelectorAll<HTMLElement>(".main, .editor-body")].forEach((el, i) => {
     el.scrollTop = scroll[i] ?? 0;
   });
   if (reveal) {
-    // 编辑框里刚出来的报错 / 测试结果在底下：滚到看得见
-    app.querySelector(reveal)?.scrollIntoView({ block: "nearest" });
+    // 弹窗里刚出来的报错 / 测试结果在底下：滚到看得见
+    document.querySelector(reveal)?.scrollIntoView({ block: "nearest" });
     reveal = undefined;
   }
-  if (key) {
-    const el = app.querySelector<HTMLInputElement>(key.startsWith("pw:") ? `[data-pw="${key.slice(3)}"]` : `[data-field="${key}"]`);
+  if (btn) app.querySelector<HTMLElement>(btn)?.focus({ preventScroll: true });
+  // 焦点只还给还开着的那一层：弹窗正在淡出时里面的框不算
+  const live = state.editor ? dialogRoot.querySelector<HTMLElement>(".dlg-backdrop:not(.closing)") : app;
+  if (key && live) {
+    const el = live.querySelector<HTMLInputElement>(key.startsWith("pw:") ? `[data-pw="${key.slice(3)}"]` : `[data-field="${key}"]`);
     if (el) {
       el.focus({ preventScroll: true });
       const [from, to] = sel ?? [];
@@ -91,6 +98,86 @@ function render() {
       }
     }
   }
+}
+
+/** 认得出「同一个按钮」的选择器 */
+function actSelector(el: HTMLElement): string {
+  return ["act", "id", "kind", "tab"]
+    .filter((k) => el.dataset[k])
+    .map((k) => `[data-${k}="${CSS.escape(el.dataset[k] as string)}"]`)
+    .join("");
+}
+
+/* ───────── 弹窗 ───────── */
+
+/** 开弹窗的那个按钮：关了把焦点还给它（重画过就按 data-act / data-id 找回来） */
+let opener: string | undefined;
+let closing: ReturnType<typeof setTimeout> | undefined;
+
+/** 弹窗跟着 state.editor：有就（建好外层再）换内容，没有就淡出拿掉 */
+function syncDialog() {
+  const e = state.editor;
+  let shell = dialogRoot.querySelector<HTMLElement>(".dlg-backdrop:not(.closing)");
+  if (!e) {
+    if (shell) closeDialogShell(shell);
+    return;
+  }
+  if (!shell) {
+    shell = document.createElement("div");
+    shell.className = "dlg-backdrop";
+    shell.innerHTML = '<div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title"></div>';
+    dialogRoot.appendChild(shell);
+  }
+  // 弹窗开着时后面的页面不能点、不能 Tab 进去、读屏也跳过
+  app.inert = true;
+  (shell.firstElementChild as HTMLElement).innerHTML = renderEditor(state, e);
+}
+
+function closeDialogShell(shell: HTMLElement) {
+  app.inert = false;
+  shell.inert = true;
+  shell.classList.add("closing");
+  const gone = () => {
+    clearTimeout(closing);
+    shell.remove();
+  };
+  shell.addEventListener("animationend", (ev) => ev.target === shell && gone());
+  // 减弱动效、看不见时可能不出 animationend：兜底
+  closing = setTimeout(gone, 400);
+  const o = opener;
+  opener = undefined;
+  if (!o) return;
+  // 空态的种类卡片加了第一条就不在了：退到顶栏的「+」
+  (app.querySelector<HTMLElement>(o) ?? app.querySelector<HTMLElement>('[data-act="new"]'))?.focus({ preventScroll: true });
+}
+
+/** 弹窗里能拿到焦点的，按顺序 */
+function focusables(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')].filter(
+    (el) => el.tabIndex >= 0 && el.offsetParent !== null,
+  );
+}
+
+/** 最上面那层：确认框，没有就是编辑弹窗 */
+function topLayer(): HTMLElement | null {
+  return modal.querySelector<HTMLElement>(".modal-card") ?? dialogRoot.querySelector<HTMLElement>(".dlg-backdrop:not(.closing) .dlg");
+}
+
+const dirty = (e: Editor) => isDirty(e, e.initial);
+
+/** 关弹窗：改过的先问一句（Esc、右上角的关闭）；「取消」按钮直接关 */
+function dismissEditor(askFirst: boolean) {
+  const e = state.editor;
+  if (!e) return;
+  if (askFirst && dirty(e)) {
+    ask({ title: "放弃没保存的修改？", desc: "这次填的内容不会保存。", ok: "放弃", cancel: "继续编辑", danger: true }, async () => {
+      state.editor = null;
+      render();
+    });
+    return;
+  }
+  state.editor = null;
+  render();
 }
 
 async function loadConns() {
@@ -122,11 +209,13 @@ async function loadLog() {
   render();
 }
 
-function openEditor(kind: Kind, c?: ConnView) {
-  state.addMenu = false;
-  state.editor = { isNew: !c, kind, draft: draftOf(c, kind), pw: { read: "", op: "" }, clear: { read: false, op: false }, testing: false, saving: false };
+function openEditor(kind: Kind, from: HTMLElement, c?: ConnView) {
+  const draft = draftOf(c, kind);
+  opener = actSelector(from);
+  state.editor = { isNew: !c, kind, draft, initial: { ...draft }, pw: { read: "", op: "" }, clear: { read: false, op: false }, testing: false, saving: false };
   render();
-  if (!c) app.querySelector<HTMLInputElement>("#f-name")?.focus();
+  // 焦点进第一个输入框（新建时类型切换在它上面，Tab 往回就到）
+  dialogRoot.querySelector<HTMLInputElement>("#f-name")?.focus();
 }
 
 function passwordsOf(e: Editor): Record<string, string | null> {
@@ -162,7 +251,7 @@ async function saveEditor() {
   } catch (err) {
     e.saving = false;
     e.error = msg(err);
-    reveal = ".editor .form-error";
+    reveal = ".dlg .form-error";
     render();
   }
 }
@@ -180,7 +269,7 @@ async function testDraft() {
     e.error = msg(err);
   }
   e.testing = false;
-  reveal = e.error ? ".editor .form-error" : ".editor .probe";
+  reveal = e.error ? ".dlg .form-error" : ".dlg .probe";
   if (state.editor === e) render();
 }
 
@@ -198,15 +287,22 @@ async function testSaved(id: string) {
   render();
 }
 
-function ask(c: { title: string; desc: string; ok: string; danger: boolean }, run: () => Promise<void>) {
+/** 确认框关了把焦点还回去 */
+let beforeConfirm: HTMLElement | null = null;
+
+function ask(c: { title: string; desc: string; ok: string; cancel?: string; danger: boolean }, run: () => Promise<void>) {
   confirmRun = run;
+  beforeConfirm = document.activeElement as HTMLElement | null;
   modal.innerHTML = renderConfirm(c);
-  modal.querySelector<HTMLButtonElement>('[data-act="confirm-ok"]')?.focus();
+  // 危险的默认停在「取消」上，回车不会误删
+  modal.querySelector<HTMLButtonElement>(c.danger ? '[data-act="confirm-cancel"].text-btn' : '[data-act="confirm-ok"]')?.focus();
 }
 
 function closeConfirm() {
   confirmRun = undefined;
   modal.innerHTML = "";
+  if (beforeConfirm?.isConnected) beforeConfirm.focus({ preventScroll: true });
+  beforeConfirm = null;
 }
 
 async function openLogDetail(id: string) {
@@ -222,24 +318,27 @@ async function openLogDetail(id: string) {
 const actions: Record<string, (el: HTMLElement) => void | Promise<void>> = {
   tab: (el) => {
     state.tab = el.dataset.tab === "log" ? "log" : "conns";
-    state.addMenu = false;
     render();
     if (state.tab === "log") void loadLog();
   },
-  "add-menu": () => {
-    state.addMenu = !state.addMenu;
-    render();
-    if (state.addMenu) app.querySelector<HTMLElement>(".menu-item")?.focus();
-  },
-  new: (el) => openEditor((el.dataset.kind as Kind) ?? "server"),
+  new: (el) => openEditor((el.dataset.kind as Kind) ?? "server", el),
   edit: (el) => {
     const c = state.conns.find((x) => x.id === el.dataset.id);
-    if (c) openEditor(c.kind, c);
+    if (c) openEditor(c.kind, el, c);
   },
-  "close-editor": () => {
-    state.editor = null;
+  /** 新建时切种类：通用的几项留着，其余按新种类重来；没填过东西就不算改过 */
+  kind: (el) => {
+    const e = state.editor;
+    const to = el.dataset.kind as Kind;
+    if (!e?.isNew || !to || to === e.kind) return;
+    const next = switchKind(e, to);
+    const initial = switchKind({ kind: e.kind, draft: e.initial, pw: { read: "", op: "" }, clear: { read: false, op: false } }, to).draft;
+    state.editor = { ...e, ...next, initial, probe: undefined, error: undefined };
     render();
+    dialogRoot.querySelector<HTMLElement>(`[data-act="kind"][data-kind="${to}"]`)?.focus();
   },
+  dismiss: () => dismissEditor(true),
+  "cancel-editor": () => dismissEditor(false),
   mode: (el) => {
     if (!state.editor) return;
     state.editor.draft.mode = el.dataset.mode === "operate" ? "operate" : "read";
@@ -322,28 +421,27 @@ const actions: Record<string, (el: HTMLElement) => void | Promise<void>> = {
 function bind() {
   document.addEventListener("click", (ev) => {
     const target = ev.target as HTMLElement;
+    // 点在编辑弹窗的遮罩上（卡片外）：没改过就关，改过的不关，免得手滑丢了填的
+    if (target.classList.contains("dlg-backdrop") && !target.classList.contains("closing")) {
+      if (state.editor && !dirty(state.editor)) dismissEditor(false);
+      return;
+    }
     const el = target.closest<HTMLElement>("[data-act]");
     // 点在确认框卡片里（不是按钮）不关
     if (el?.dataset.act === "confirm-cancel" && target.closest("[data-stop]") && !target.closest("button")) return;
-    if (!el) {
-      if (state.addMenu && !target.closest(".add-wrap")) {
-        state.addMenu = false;
-        render();
-      }
-      return;
-    }
-    if (state.addMenu && el.dataset.act !== "add-menu" && el.dataset.act !== "new") state.addMenu = false;
+    if (!el) return;
     const fn = actions[el.dataset.act ?? ""];
     if (fn) {
       ev.preventDefault();
       void fn(el);
     }
   });
-  app.addEventListener("submit", (ev) => {
+  // 编辑弹窗里的表单：单行框里按回车就是保存（浏览器自带的隐式提交）
+  dialogRoot.addEventListener("submit", (ev) => {
     ev.preventDefault();
     void saveEditor();
   });
-  app.addEventListener("input", (ev) => {
+  dialogRoot.addEventListener("input", (ev) => {
     const el = ev.target as HTMLInputElement;
     const e = state.editor;
     if (!e) return;
@@ -363,7 +461,7 @@ function bind() {
     state.log.detail = null;
     void loadLog();
   });
-  app.addEventListener("focusout", (ev) => {
+  dialogRoot.addEventListener("focusout", (ev) => {
     const el = ev.target as HTMLInputElement;
     if (el.dataset.field === "name" && state.editor) {
       const slug = slugName(el.value);
@@ -374,15 +472,42 @@ function bind() {
     }
   });
   document.addEventListener("keydown", (ev) => {
+    // Tab 只在最上面那层里转：确认框，或者编辑弹窗
+    if (ev.key === "Tab") {
+      const layer = topLayer();
+      if (!layer) return;
+      const list = focusables(layer);
+      if (!list.length) return;
+      const first = list[0] as HTMLElement;
+      const last = list[list.length - 1] as HTMLElement;
+      const at = document.activeElement as HTMLElement | null;
+      if (!at || !layer.contains(at)) {
+        ev.preventDefault();
+        (ev.shiftKey ? last : first).focus();
+      } else if (ev.shiftKey && at === first) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && at === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+    // 类型切换是一组单选：左右键换
+    if ((ev.key === "ArrowLeft" || ev.key === "ArrowRight") && (ev.target as HTMLElement).dataset?.act === "kind") {
+      const btns = [...dialogRoot.querySelectorAll<HTMLElement>('[data-act="kind"]')];
+      const i = btns.indexOf(ev.target as HTMLElement);
+      const next = btns[(i + (ev.key === "ArrowRight" ? 1 : btns.length - 1)) % btns.length];
+      if (next) {
+        ev.preventDefault();
+        actions.kind?.(next);
+      }
+      return;
+    }
     if (ev.key !== "Escape") return;
     if (modal.innerHTML) closeConfirm();
-    else if (state.addMenu) {
-      state.addMenu = false;
-      render();
-    } else if (state.editor) {
-      state.editor = null;
-      render();
-    } else if (state.log.detail) {
+    else if (state.editor) dismissEditor(true);
+    else if (state.log.detail) {
       state.log.detail = null;
       render();
     }

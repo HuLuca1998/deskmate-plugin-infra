@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type ConnView, connOf, draftOf, esc, fieldsFor, groupByKind, probeLine, slugName } from "./logic.ts";
+import { type ConnView, connOf, dialogTitle, draftOf, esc, fieldsFor, type FormState, groupByKind, isDirty, probeLine, slugName, switchKind } from "./logic.ts";
 
 const conn = (o: Partial<ConnView>): ConnView =>
   ({ id: "c1", kind: "server", kindLabel: "", name: "a", note: "", mode: "read", disabled: false, address: "", passwords: [], host: "h", updatedAt: 0, ...o }) as ConnView;
@@ -39,4 +39,48 @@ test("名字、分组、转义、测试结果的一句话", () => {
   assert.equal(probeLine({ ok: false, ms: 1, facts: [], warnings: [], error: "连不上" }).level, "error");
   assert.equal(probeLine({ ok: true, ms: 1, facts: [], warnings: ["x"] }).level, "warn");
   assert.equal(probeLine({ ok: true, ms: 1200, facts: [], warnings: [] }).text, "连通 · 1.2s");
+});
+
+const form = (kind: ConnView["kind"], draft: Record<string, string> = {}, pw = { read: "", op: "" }): FormState => ({
+  kind,
+  draft: { ...draftOf(undefined, kind), ...draft },
+  pw,
+  clear: { read: false, op: false },
+});
+
+test("弹窗里切种类：名字、备注、主机、账号留着，端口和加密按新种类重来；换到服务器丢掉填的密码", () => {
+  const f = form("mysql", { name: "orders", note: "主库", host: "db", user: "ro", port: "3307", database: "app" }, { read: "pw", op: "pw2" });
+  const r = switchKind(f, "redis");
+  assert.equal(r.kind, "redis");
+  assert.equal(r.draft.kind, "redis");
+  assert.deepEqual([r.draft.name, r.draft.note, r.draft.host, r.draft.user], ["orders", "主库", "db", "ro"]);
+  assert.equal(r.draft.port, undefined);
+  assert.equal(r.draft.database, undefined);
+  assert.equal(r.draft.tls, undefined, "MySQL 的 prefer 不带到 Redis");
+  assert.deepEqual(r.pw, { read: "pw", op: "pw2" });
+  const s = switchKind(r, "server");
+  assert.deepEqual(s.pw, { read: "", op: "" });
+  assert.equal(switchKind(s, "mysql").draft.tls, "prefer");
+});
+
+test("改没改过：空串等于没有；填了密码、点了清除都算；切种类后跟着新的初值比", () => {
+  const initial = draftOf(undefined, "server");
+  assert.equal(isDirty(form("server"), initial), false);
+  assert.equal(isDirty(form("server", { port: "" }), initial), false);
+  assert.equal(isDirty(form("server", { host: "h" }), initial), true);
+  assert.equal(isDirty(form("server", { note: "  " }), initial), false);
+  assert.equal(isDirty(form("server", {}, { read: "x", op: "" }), initial), true);
+  assert.equal(isDirty({ ...form("server"), clear: { read: false, op: true } }, initial), true);
+  // 新建什么都没填就切种类：不算改过
+  const f = switchKind(form("server"), "mysql");
+  assert.equal(isDirty(f, switchKind({ ...form("server"), draft: initial }, "mysql").draft), false);
+  const saved = draftOf(conn({ kind: "redis", host: "r", db: 2 }), "redis");
+  assert.equal(isDirty({ ...form("redis"), draft: { ...saved } }, saved), false);
+  assert.equal(isDirty({ ...form("redis"), draft: { ...saved, disabled: "1" } }, saved), true);
+});
+
+test("弹窗标题：添加按种类，编辑写名字", () => {
+  assert.equal(dialogTitle(true, "server", ""), "添加服务器");
+  assert.equal(dialogTitle(true, "redis", "x"), "添加 Redis");
+  assert.equal(dialogTitle(false, "mysql", "orders-db"), "编辑 orders-db");
 });

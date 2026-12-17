@@ -194,6 +194,48 @@ export function connOf(d: Record<string, string>, fields: Field[]): Record<strin
   return out;
 }
 
+/** 弹窗里的表单：种类、填的字段、新填的密码、点了「清除已存的密码」的 */
+export interface FormState {
+  kind: Kind;
+  draft: Record<string, string>;
+  pw: { read: string; op: string };
+  clear: { read: boolean; op: boolean };
+}
+
+/** 换种类时留下的：哪种连接都有、意思也一样的几项；端口、库号、加密这些按新种类的默认重来 */
+const CARRY = ["name", "note", "mode", "host", "user"];
+
+/**
+ * 新建时在弹窗里切种类：留下通用的几项，其余换成新种类的默认。
+ * 新种类没有密码框（服务器）时填的密码一并丢掉，免得保存时带上去。
+ */
+export function switchKind(f: FormState, to: Kind): FormState {
+  const draft = draftOf(undefined, to);
+  for (const k of CARRY) if (f.draft[k]) draft[k] = f.draft[k] as string;
+  const roles = new Set(fieldsFor(to, []).flatMap((x) => (x.type === "password" ? [x.role ?? "read"] : [])));
+  return {
+    kind: to,
+    draft,
+    pw: { read: roles.has("read") ? f.pw.read : "", op: roles.has("op") ? f.pw.op : "" },
+    clear: { read: false, op: false },
+  };
+}
+
+/** 和打开时比改过没有：空串和没有算一样；填了密码、点了清除密码都算改过 */
+export function isDirty(f: FormState, initial: Record<string, string>): boolean {
+  if (f.pw.read || f.pw.op || f.clear.read || f.clear.op) return true;
+  const keys = new Set([...Object.keys(f.draft), ...Object.keys(initial)]);
+  for (const k of keys) if ((f.draft[k] ?? "").trim() !== (initial[k] ?? "").trim()) return true;
+  return false;
+}
+
+/** 弹窗标题：「添加服务器」「编辑 prod-web」 */
+export function dialogTitle(isNew: boolean, kind: Kind, name: string): string {
+  const label = KINDS.find((k) => k.kind === kind)?.label ?? "";
+  // 中文接西文中间留一个空格：「添加 MySQL」「添加服务器」
+  return isNew ? `添加${/^[A-Za-z]/.test(label) ? " " : ""}${label}` : `编辑 ${name || label}`;
+}
+
 /** 把名字改成后台认的样子：小写、空格变 - 、去掉别的 */
 export function slugName(s: string): string {
   return s

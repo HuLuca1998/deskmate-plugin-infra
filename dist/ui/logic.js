@@ -330,6 +330,45 @@ export function connOf(d, fields) {
     }
     return out;
 }
+const CARRY = [
+    "name",
+    "note",
+    "mode",
+    "host",
+    "user"
+];
+export function switchKind(f, to) {
+    const draft = draftOf(undefined, to);
+    for (const k of CARRY)if (f.draft[k]) draft[k] = f.draft[k];
+    const roles = new Set(fieldsFor(to, []).flatMap((x)=>x.type === "password" ? [
+            x.role ?? "read"
+        ] : []));
+    return {
+        kind: to,
+        draft,
+        pw: {
+            read: roles.has("read") ? f.pw.read : "",
+            op: roles.has("op") ? f.pw.op : ""
+        },
+        clear: {
+            read: false,
+            op: false
+        }
+    };
+}
+export function isDirty(f, initial) {
+    if (f.pw.read || f.pw.op || f.clear.read || f.clear.op) return true;
+    const keys = new Set([
+        ...Object.keys(f.draft),
+        ...Object.keys(initial)
+    ]);
+    for (const k of keys)if ((f.draft[k] ?? "").trim() !== (initial[k] ?? "").trim()) return true;
+    return false;
+}
+export function dialogTitle(isNew, kind, name) {
+    const label = KINDS.find((k)=>k.kind === kind)?.label ?? "";
+    return isNew ? `添加${/^[A-Za-z]/.test(label) ? " " : ""}${label}` : `编辑 ${name || label}`;
+}
 export function slugName(s) {
     return s.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9_-]/g, "").replace(/-{2,}/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 40);
 }

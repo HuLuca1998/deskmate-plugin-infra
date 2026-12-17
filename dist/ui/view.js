@@ -1,15 +1,15 @@
 import { ICONS, KIND_ICON, KIND_ICON_LG } from "./icons.js";
-import { clock, dayLabel, esc, fieldsFor, fmtMs, fmtSize, GROUP_LABEL, KINDS, OPERATE_TOOLS, probeLine, TOOL_TITLE } from "./logic.js";
+import { clock, dayLabel, dialogTitle, esc, fieldsFor, fmtMs, fmtSize, GROUP_LABEL, KINDS, OPERATE_TOOLS, probeLine, TOOL_TITLE } from "./logic.js";
 const iconBtn = (act, icon, label, extra = "", cls = "")=>`<button type="button" class="icon-btn ${cls}" data-act="${act}" ${extra} title="${esc(label)}" aria-label="${esc(label)}">${icon}</button>`;
 export function renderApp(s) {
-    const side = s.tab === "conns" ? s.editor ? renderEditor(s, s.editor) : "" : s.log.detail ? renderLogDetail(s.log.detail) : "";
+    const side = s.tab === "log" && s.log.detail ? renderLogDetail(s.log.detail) : "";
     return `
   <header class="top">
     <div class="seg" role="tablist" aria-label="视图">
       <button type="button" role="tab" data-act="tab" data-tab="conns" aria-selected="${s.tab === "conns"}">连接${s.conns.length ? `<span class="count num">${s.conns.length}</span>` : ""}</button>
       <button type="button" role="tab" data-act="tab" data-tab="log" aria-selected="${s.tab === "log"}">调用记录</button>
     </div>
-    <div class="top-actions">${s.tab === "conns" ? renderAddButton(s) : renderLogTools(s.log, s.conns)}</div>
+    <div class="top-actions">${s.tab === "conns" ? iconBtn("new", ICONS.plus, "添加连接", 'data-kind="server" aria-haspopup="dialog"') : renderLogTools(s.log, s.conns)}</div>
   </header>
   <div class="body${side ? " has-side" : ""}">
     <main class="main" ${side ? 'aria-hidden-narrow="true"' : ""}>${s.tab === "conns" ? renderConns(s) : renderLog(s.log)}</main>
@@ -17,17 +17,13 @@ export function renderApp(s) {
   </div>
   <datalist id="ssh-hosts">${s.sshHosts.map((h)=>`<option value="${esc(h)}"></option>`).join("")}</datalist>`;
 }
-function renderAddButton(s) {
-    const menu = s.addMenu ? `<div class="menu" role="menu">${KINDS.map((k)=>`<button type="button" role="menuitem" class="menu-item" data-act="new" data-kind="${k.kind}">${KIND_ICON[k.kind]}<span><b>${k.label}</b><small>${k.hint}</small></span></button>`).join("")}</div>` : "";
-    return `<div class="add-wrap">${iconBtn("add-menu", ICONS.plus, "添加连接", `aria-haspopup="menu" aria-expanded="${s.addMenu}"`, s.addMenu ? "active" : "")}${menu}</div>`;
-}
 function renderConns(s) {
     if (!s.loaded) return s.loadError ? `<div class="empty"><p class="muted">${esc(s.loadError)}</p>${iconBtn("reload", ICONS.refresh, "重试")}</div>` : `<div class="skel-list">${'<div class="skel-row"></div>'.repeat(3)}</div>`;
     if (!s.conns.length) return `<div class="empty">
       <div class="empty-mark">${ICONS.serverLg}</div>
       <h2>还没有连接</h2>
       <p class="muted">加一台服务器、一个库或一个 Redis，再到项目设置的「资源」里勾上，那个项目里的 AI 就能查了。默认只读；要让 AI 改东西，单独给连接打开「可操作」，每次都会先问你。</p>
-      <div class="kind-tiles">${KINDS.map((k)=>`<button type="button" class="kind-tile" data-act="new" data-kind="${k.kind}">${KIND_ICON_LG[k.kind]}<b>${k.label}</b><small>${k.hint}</small></button>`).join("")}</div>
+      <div class="kind-tiles">${KINDS.map((k)=>`<button type="button" class="kind-tile" data-act="new" data-kind="${k.kind}" aria-haspopup="dialog">${KIND_ICON_LG[k.kind]}<b>${k.label}</b><small>${k.hint}</small></button>`).join("")}</div>
     </div>`;
     const groups = [
         "server",
@@ -102,7 +98,7 @@ const OPERATE_TEXT = {
     mysql: "AI 可以用操作账号执行任意 SQL（db_execute）。每次执行前都会弹卡问你，卡上是完整的 SQL；能改到哪一步由操作账号的权限决定。",
     redis: "AI 可以用操作用户执行 Redis 命令（redis_command）。每次先问你；FLUSHALL、CONFIG SET 这类插件一律拦下。"
 };
-function renderEditor(s, e) {
+export function renderEditor(s, e) {
     const servers = s.conns.filter((c)=>c.kind === "server").map((c)=>({
             id: c.id,
             name: c.name
@@ -110,16 +106,18 @@ function renderEditor(s, e) {
     const fields = fieldsFor(e.kind, servers, e.draft.id);
     const operate = e.draft.mode === "operate";
     const stored = e.isNew ? [] : s.conns.find((c)=>c.id === e.draft.id)?.passwords ?? [];
-    const label = KINDS.find((k)=>k.kind === e.kind)?.label ?? "";
     const busy = e.testing || e.saving;
     return `<form class="editor" data-act-form="save" novalidate>
     <header class="editor-head">
-      ${iconBtn("close-editor", ICONS.back, "返回列表", "", "narrow-only")}
       <span class="row-icon">${KIND_ICON[e.kind]}</span>
-      <h2>${e.isNew ? `添加${esc(label)}` : esc(e.draft.name || label)}</h2>
-      ${iconBtn("close-editor", ICONS.close, "关闭", "", "wide-only")}
+      <h2 id="dlg-title">${esc(dialogTitle(e.isNew, e.kind, e.isNew ? "" : s.conns.find((c)=>c.id === e.draft.id)?.name ?? e.draft.name ?? ""))}</h2>
+      ${iconBtn("dismiss", ICONS.close, "关闭")}
     </header>
     <div class="editor-body">
+      ${e.isNew ? `<div class="field">
+        <span class="label" id="kind-label">类型</span>
+        <div class="seg kinds" role="radiogroup" aria-labelledby="kind-label">${KINDS.map((k)=>`<button type="button" role="radio" data-act="kind" data-kind="${k.kind}" aria-checked="${k.kind === e.kind}" tabindex="${k.kind === e.kind ? 0 : -1}">${KIND_ICON[k.kind]}${k.label}</button>`).join("")}</div>
+      </div>` : ""}
       <label class="field" for="f-name">
         <span class="label">名字<i class="req" aria-hidden="true">*</i></span>
         <input id="f-name" data-field="name" class="mono" spellcheck="false" autocomplete="off" value="${esc(e.draft.name)}" placeholder="${e.kind === "server" ? "prod-web" : e.kind === "mysql" ? "orders-db" : "cache"}" />
@@ -143,12 +141,12 @@ function renderEditor(s, e) {
         <button type="button" class="switch" role="switch" data-act="toggle-disabled" aria-checked="${e.draft.disabled === "1"}" aria-label="停用这个连接"><span class="switch-thumb"></span></button>
       </div>`}
       ${e.error ? `<p class="form-error" role="alert">${ICONS.error}<span>${esc(e.error)}</span></p>` : ""}
-      ${e.probe ? renderProbe(e.probe) : e.testing ? `<div class="probe"><div class="probe-head"><span class="spin">${ICONS.refresh}</span><span>正在连…</span></div></div>` : ""}
+      ${e.probe ? renderProbe(e.probe) : e.testing ? `<div class="probe" role="status"><div class="probe-head"><span class="spin">${ICONS.refresh}</span><span>正在连…</span></div></div>` : ""}
     </div>
     <footer class="editor-foot">
       ${iconBtn("test-draft", e.testing ? `<span class="spin">${ICONS.refresh}</span>` : ICONS.plug, "用现在填的测试连接（不保存）", busy ? "disabled" : "", "secondary md")}
       <span class="grow"></span>
-      <button type="button" class="text-btn" data-act="close-editor">取消</button>
+      <button type="button" class="text-btn" data-act="cancel-editor">取消</button>
       <button type="submit" class="text-btn primary" ${busy ? "disabled" : ""}>${e.saving ? "正在保存…" : "保存"}</button>
     </footer>
   </form>`;
@@ -203,7 +201,7 @@ export function renderConfirm(c) {
       <h3 class="modal-title" id="cf-title">${esc(c.title)}</h3>
       <p class="modal-desc" id="cf-desc">${esc(c.desc)}</p>
       <div class="modal-footer">
-        <button type="button" class="text-btn" data-act="confirm-cancel">取消</button>
+        <button type="button" class="text-btn" data-act="confirm-cancel">${esc(c.cancel ?? "取消")}</button>
         <button type="button" class="text-btn ${c.danger ? "destructive" : "primary"}" data-act="confirm-ok">${esc(c.ok)}</button>
       </div>
     </div>

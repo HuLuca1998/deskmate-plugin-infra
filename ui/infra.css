@@ -1,6 +1,6 @@
 /*
  * 「服务器与数据」页的样子。颜色全走宿主主题变量（07-color）；动效只动 transform / opacity（08-motion）。
- * 宽：左列表右编辑；窄于 820：编辑盖在列表上，带返回。
+ * 添加、编辑是居中弹窗；调用记录的详情宽时在右栏，窄于 820 盖在列表上，带返回。
  */
 
 .app {
@@ -114,64 +114,6 @@ select.compact {
 }
 
 /* 添加菜单 */
-.add-wrap {
-  position: relative;
-}
-
-.menu {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: 20;
-  width: 260px;
-  padding: 4px;
-  border-radius: var(--r-lg);
-  background: var(--popover);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-dialog);
-  transform-origin: top right;
-  animation: pop-in var(--dur-2) var(--ease-pop) backwards;
-}
-
-.menu-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--r-md);
-  background: transparent;
-  text-align: left;
-  color: var(--muted-foreground);
-}
-
-.menu-item svg {
-  margin-top: 2px;
-  flex-shrink: 0;
-}
-
-.menu-item span {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.menu-item b {
-  color: var(--foreground);
-  font-weight: 500;
-}
-
-.menu-item small {
-  font-size: 11px;
-}
-
-.menu-item:hover,
-.menu-item:focus-visible {
-  background: var(--secondary);
-  outline: none;
-}
-
 .text-btn.primary {
   background: var(--primary);
   border-color: transparent;
@@ -930,4 +872,81 @@ select.compact {
 /* 调用记录详情在右栏 / 盖在列表上时，底下也让开悬浮栏 */
 .detail .editor-body {
   padding-bottom: calc(14px + var(--deskmate-corner-inset, 0px));
+}
+
+/* ───── 添加 / 编辑弹窗：居中，不贴右下角（16-plugins §5.8） ───── */
+
+.dialog-root {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+}
+
+.dlg-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: fade-in var(--dur-2) var(--ease-out-soft) backwards;
+}
+
+.dlg {
+  width: min(520px, 100%);
+  max-height: min(760px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-dialog);
+  overflow: hidden;
+  animation: dlg-in var(--dur-3) var(--ease-pop) backwards;
+}
+
+/* 头尾固定，中间自己滚 */
+.dlg > .editor {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+.dlg-backdrop.closing {
+  pointer-events: none;
+  animation: fade-out var(--dur-2) var(--ease-out-soft) forwards;
+}
+.dlg-backdrop.closing .dlg {
+  animation: dlg-out var(--dur-2) var(--ease-out-soft) forwards;
+}
+
+.seg.kinds {
+  display: flex;
+}
+.seg.kinds button {
+  flex: 1;
+  justify-content: center;
+}
+
+@keyframes dlg-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes dlg-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(4px) scale(0.98); }
+}
+@keyframes fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* 减弱动效：不缩放、不位移，只淡入淡出 */
+@media (prefers-reduced-motion: reduce) {
+  .dlg { animation-name: fade-in; }
+  .dlg-backdrop.closing .dlg { animation-name: fade-out; }
 }
