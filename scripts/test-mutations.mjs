@@ -27,7 +27,11 @@ const mutations = [
   ["失败不记录", "src/kit.ts", "        log(env, spec.name, args, o, at, { ok: false,", "        void (env, spec.name, args, o, at, { ok: false,"],
   ["开场带入不看停用", "src/tools.ts", "const mine = visible(env, o).filter((c) => !c.disabled);", "const mine = visible(env, o);"],
   ["名字不规整", "ui/logic.ts", '.replace(/^[-_]+|[-_]+$/g, "")', ""],
-  ["处理函数的错照样抛", "src/main.ts", "        return { failed: e instanceof Error ? e.message : String(e) };", "        throw e;"],
+  ["工具调用不推 infra.logged", "src/main.ts", '    await emit(ctx, "infra.logged");\n    return r;', "    return r;"],
+  ["改了连接不报资源", "src/main.ts", "async function changed(ctx: CommandContext, store: ConnStore) {\n  await provide(ctx, store);", "async function changed(ctx: CommandContext, store: ConnStore) {\n  void store;"],
+  ["工具不带来处", "src/main.ts", "{ origin: ctx.origin }", "{}"],
+  ["开场带入不认请求里的资源", "src/main.ts", "originOf({ origin: params })", "originOf({ origin: null })"],
+  ["少一个工具的命令", "src/main.ts", "toolNames().map((n) => [n, toolCommand(n)])", "toolNames().slice(1).map((n) => [n, toolCommand(n)])"],
   ...(it
     ? [
         ["不开只读事务", "src/tools-db.ts", '  await s.query("START TRANSACTION READ ONLY", limitsOf(1, 1000));', ""],
