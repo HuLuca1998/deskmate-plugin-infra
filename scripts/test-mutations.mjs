@@ -31,6 +31,14 @@ const mutations = [
   ["改了连接不报资源", "src/main.ts", "async function changed(ctx: CommandContext, store: ConnStore) {\n  await provide(ctx, store);", "async function changed(ctx: CommandContext, store: ConnStore) {\n  void store;"],
   ["工具不带来处", "src/main.ts", "{ origin: ctx.origin }", "{}"],
   ["开场带入不认请求里的资源", "src/main.ts", "originOf({ origin: params })", "originOf({ origin: null })"],
+  ["agent 能碰模式", "src/tools-manage.ts", "    if (MODE_KEYS.includes(k)) throw new InputError(MODE_REFUSED);", "    if (false) throw new InputError(MODE_REFUSED);"],
+  ["agent 加的连接是可操作", "src/tools-manage.ts", '{ ...conn, kind, mode: "read",', '{ ...conn, kind, mode: "operate",'],
+  ["记录里的密码不打码", "src/kit.ts", "    args: redact(args),", "    args,"],
+  ["管连接动得了没勾的", "src/tools-manage.ts", "function mine(env: Env, o: Origin, name: unknown): Conn {\n  const list = visible(env, o);", "function mine(env: Env, o: Origin, name: unknown): Conn {\n  const list = env.store.list();"],
+  ["删不掉时报出别的项目的名字", "src/tools-manage.ts", "users.filter((u) => ids.has(u.id)).map", "users.map"],
+  ["管连接改了不报资源", "src/tools-manage.ts", "const changed = () => env.changed?.() ?? Promise.resolve();", "const changed = () => Promise.resolve();"],
+  ["删除不在永远问里", "deskmate-plugin.json", '"db_execute",\n      "infra_remove"', '"db_execute"'],
+  ["管连接的免问", "deskmate-plugin.json", '"freeTools": [\n      "infra_list",', '"freeTools": [\n      "infra_list",\n      "infra_test",'],
   ["少一个工具的命令", "src/main.ts", "toolNames().map((n) => [n, toolCommand(n)])", "toolNames().slice(1).map((n) => [n, toolCommand(n)])"],
   ...(it
     ? [

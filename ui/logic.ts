@@ -71,6 +71,10 @@ export const GROUP_LABEL: Record<Kind, string> = { server: "服务器", mysql: "
 /** 工具名 → 给主人看的名字（和后台登记的 title 一致） */
 export const TOOL_TITLE: Record<string, string> = {
   infra_list: "列连接",
+  infra_add: "添加连接",
+  infra_update: "修改连接",
+  infra_remove: "删除连接",
+  infra_test: "测试连接",
   server_info: "服务器概况",
   server_health: "服务器体检",
   server_ps: "进程",

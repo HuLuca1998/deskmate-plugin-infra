@@ -3,6 +3,19 @@ import { mysqlConnect } from "./mysql.js";
 import { redisConnect } from "./redis.js";
 import { sshRun, sshTunnel, tcpConnect } from "./ssh.js";
 import { InputError } from "./types.js";
+export function addressOf(c, all) {
+    if (c.kind === "server") return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
+    const via = c.via ? all.find((x)=>x.id === c.via)?.name : undefined;
+    const where = `${c.host}:${c.port}${c.kind === "mysql" ? c.database ? `/${c.database}` : "" : `/${c.db}`}`;
+    return via ? `${where} via ${via}` : where;
+}
+const SECRET_KEY = /pass(word|phrase)?|secret|token/i;
+export function redact(args) {
+    return Object.fromEntries(Object.entries(args).map(([k, v])=>[
+            k,
+            SECRET_KEY.test(k) && v !== undefined && v !== null && v !== "" ? "***" : v
+        ]));
+}
 export const OUT = {
     default: 32 * 1024,
     max: 64 * 1024
@@ -208,7 +221,7 @@ function log(env, tool, args, o, at, r) {
             project: o.project
         } : {},
         summary: (r.summary || summarize(args)).slice(0, 300),
-        args,
+        args: redact(args),
         ok: r.ok,
         ...r.ok ? {} : {
             error: r.text.slice(0, 500)

@@ -1,10 +1,7 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { Audit } from "./audit.js";
 import { originOf } from "./kit.js";
 import { probe } from "./probe.js";
-import { sshRun, sshTunnel, tcpConnect } from "./ssh.js";
+import { sshConfigHosts, sshRun, sshTunnel, tcpConnect } from "./ssh.js";
 import { ConnStore, readConn } from "./store.js";
 import { addressOf, allTools, contextFor, toolNames } from "./tools.js";
 import { InputError, KIND_LABEL } from "./types.js";
@@ -42,25 +39,10 @@ function view(c, all, stored) {
         passwords: stored[c.id] ?? []
     };
 }
-function sshHosts() {
-    try {
-        const text = fs.readFileSync(path.join(os.homedir(), ".ssh", "config"), "utf8");
-        const out = new Set();
-        for (const line of text.split("\n")){
-            const m = /^\s*Host\s+(.+)$/i.exec(line);
-            if (!m) continue;
-            for (const h of m[1].split(/\s+/))if (h && !/[*?!]/.test(h)) out.add(h);
-        }
-        return [
-            ...out
-        ].slice(0, 200);
-    } catch  {
-        return [];
-    }
-}
 function toolCommand(name) {
     return async (params, ctx)=>{
         const env = await envOf(ctx);
+        env.changed = ()=>changed(ctx, env.store);
         const spec = allTools(env).find((t)=>t.name === name);
         if (!spec) throw new Error(`no tool: ${name}`);
         const r = await spec.run(rec(params), {
@@ -81,7 +63,7 @@ const page = {
         };
     },
     "infra.sshHosts": async ()=>({
-            hosts: sshHosts()
+            hosts: sshConfigHosts()
         }),
     "infra.save": async (p, ctx)=>{
         const a = rec(p);

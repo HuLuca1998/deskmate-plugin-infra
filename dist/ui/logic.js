@@ -29,6 +29,10 @@ export const GROUP_LABEL = {
 };
 export const TOOL_TITLE = {
     infra_list: "列连接",
+    infra_add: "添加连接",
+    infra_update: "修改连接",
+    infra_remove: "删除连接",
+    infra_test: "测试连接",
     server_info: "服务器概况",
     server_health: "服务器体检",
     server_ps: "进程",

@@ -37,7 +37,8 @@
     ],
     "alwaysAsk": [
       "server_exec",
-      "db_execute"
+      "db_execute",
+      "infra_remove"
     ]
   },
   "tools": [
@@ -49,6 +50,223 @@
       "inputSchema": {
         "type": "object",
         "properties": {}
+      }
+    },
+    {
+      "name": "infra_add",
+      "title": "添加连接",
+      "description": "Add a server (SSH), MySQL or Redis connection for the owner (the owner approves every call). Required: kind, name, host; mysql also needs user. Fields by kind — server: host, port, user, identity_file, op_user, op_identity_file; mysql: host, port, user, password, database, op_user, op_password, via, tls; redis: host, port, db, user, password, op_user, op_password, via, tls. New connections are always read-only; only the owner can enable operate mode. The new connection is not usable until the owner checks it for a project in Project settings → Resources. Passwords go to the keychain and are never shown back.",
+      "effect": "local",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "server",
+              "mysql",
+              "redis"
+            ],
+            "description": "What to add"
+          },
+          "name": {
+            "type": "string",
+            "description": "Short name agents use to pick the connection: lowercase letters, digits, - and _, starting with a letter or digit, max 40, unique."
+          },
+          "note": {
+            "type": "string",
+            "description": "What it is for (shown to agents), e.g. 'prod API, app in /srv/app'. Max 500."
+          },
+          "host": {
+            "type": "string",
+            "description": "server: hostname, IP, or a Host alias from the owner's ~/.ssh/config (then that entry's HostName, User, Port, IdentityFile and ProxyJump/jump hosts apply; infra_list shows the aliases). mysql / redis: host as seen from this computer, or from the 'via' server when tunnelling (often 127.0.0.1)."
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Default: server 22 (or ~/.ssh/config), mysql 3306, redis 6379."
+          },
+          "user": {
+            "type": "string",
+            "description": "server: SSH login (optional with a ~/.ssh/config alias). mysql: read account (required). redis: ACL user (optional; empty = default)."
+          },
+          "identity_file": {
+            "type": "string",
+            "description": "server only: private key path, e.g. ~/.ssh/id_ed25519. Omit to use ssh-agent / ~/.ssh/config."
+          },
+          "op_user": {
+            "type": "string",
+            "description": "Optional separate account for operate tools (server_exec / db_execute / redis_command). Setting it does NOT enable operate mode."
+          },
+          "op_identity_file": {
+            "type": "string",
+            "description": "server only: private key for op_user."
+          },
+          "database": {
+            "type": "string",
+            "description": "mysql only: bind the connection to this database (others become unavailable). Optional."
+          },
+          "db": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255,
+            "description": "redis only: database number, default 0."
+          },
+          "via": {
+            "type": "string",
+            "description": "mysql / redis only: name of a server connection in this project to tunnel through (ssh -W). Empty string removes the tunnel."
+          },
+          "tls": {
+            "type": "string",
+            "enum": [
+              "off",
+              "prefer",
+              "require"
+            ],
+            "description": "mysql / redis only. Default off. Redis treats prefer as require."
+          },
+          "password": {
+            "type": "string",
+            "description": "mysql / redis only: password of the read account. Stored in the owner's keychain, never shown back. On update, an empty string deletes the stored one; omit to keep it."
+          },
+          "op_password": {
+            "type": "string",
+            "description": "mysql / redis only: password of op_user. Same storage rules as password."
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "host"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "infra_update",
+      "title": "修改连接",
+      "description": "Change fields of a connection this project can use (the owner approves every call). Give the connection's current name in 'connection' and only the fields to change; a new 'name' renames it. Kind cannot change, and mode (read-only / operate) cannot be changed by agents. An empty string clears an optional field (for password / op_password: deletes the stored password). 'disabled' turns the connection off or back on.",
+      "effect": "local",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Name of an existing connection in this project (see infra_list)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Short name agents use to pick the connection: lowercase letters, digits, - and _, starting with a letter or digit, max 40, unique."
+          },
+          "note": {
+            "type": "string",
+            "description": "What it is for (shown to agents), e.g. 'prod API, app in /srv/app'. Max 500."
+          },
+          "host": {
+            "type": "string",
+            "description": "server: hostname, IP, or a Host alias from the owner's ~/.ssh/config (then that entry's HostName, User, Port, IdentityFile and ProxyJump/jump hosts apply; infra_list shows the aliases). mysql / redis: host as seen from this computer, or from the 'via' server when tunnelling (often 127.0.0.1)."
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Default: server 22 (or ~/.ssh/config), mysql 3306, redis 6379."
+          },
+          "user": {
+            "type": "string",
+            "description": "server: SSH login (optional with a ~/.ssh/config alias). mysql: read account (required). redis: ACL user (optional; empty = default)."
+          },
+          "identity_file": {
+            "type": "string",
+            "description": "server only: private key path, e.g. ~/.ssh/id_ed25519. Omit to use ssh-agent / ~/.ssh/config."
+          },
+          "op_user": {
+            "type": "string",
+            "description": "Optional separate account for operate tools (server_exec / db_execute / redis_command). Setting it does NOT enable operate mode."
+          },
+          "op_identity_file": {
+            "type": "string",
+            "description": "server only: private key for op_user."
+          },
+          "database": {
+            "type": "string",
+            "description": "mysql only: bind the connection to this database (others become unavailable). Optional."
+          },
+          "db": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255,
+            "description": "redis only: database number, default 0."
+          },
+          "via": {
+            "type": "string",
+            "description": "mysql / redis only: name of a server connection in this project to tunnel through (ssh -W). Empty string removes the tunnel."
+          },
+          "tls": {
+            "type": "string",
+            "enum": [
+              "off",
+              "prefer",
+              "require"
+            ],
+            "description": "mysql / redis only. Default off. Redis treats prefer as require."
+          },
+          "password": {
+            "type": "string",
+            "description": "mysql / redis only: password of the read account. Stored in the owner's keychain, never shown back. On update, an empty string deletes the stored one; omit to keep it."
+          },
+          "op_password": {
+            "type": "string",
+            "description": "mysql / redis only: password of op_user. Same storage rules as password."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "true turns the connection off for all agents; false turns it back on."
+          }
+        },
+        "required": [
+          "connection"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "infra_remove",
+      "title": "删除连接",
+      "description": "Delete a connection this project can use, together with its stored passwords, for every project. The owner approves every single call. Refused while a database or Redis connection still tunnels through this server.",
+      "effect": "local",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Name of an existing connection in this project (see infra_list)."
+          }
+        },
+        "required": [
+          "connection"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "infra_test",
+      "title": "测试连接",
+      "description": "Connect once to a connection this project can use and report what the account can do (same check as the owner's Test button): reachability, server version, the account's grants / ACL / docker and sudo access, and warnings such as a read account that can write. Changes nothing.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Name of an existing connection in this project (see infra_list)."
+          }
+        },
+        "required": [
+          "connection"
+        ],
+        "additionalProperties": false
       }
     },
     {
@@ -784,6 +1002,9 @@
     },
     "db_execute": {
       "timeout": 75
+    },
+    "infra_test": {
+      "timeout": 90
     }
   },
   "contributes": {

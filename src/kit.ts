@@ -20,7 +20,7 @@ export interface ToolSpec {
   title: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  effect: "read" | "outward";
+  effect: "read" | "local" | "outward";
   run(args: Record<string, unknown>, call: { origin?: unknown }): Promise<ToolResult>;
 }
 
@@ -31,6 +31,22 @@ export interface Env {
   ssh: typeof sshRun;
   tunnel: typeof sshTunnel;
   tcp: typeof tcpConnect;
+  /** 连接清单改了（管连接的工具）：报资源、告诉插件页 */
+  changed?: () => Promise<void>;
+}
+
+/** 连接的地址：给 AI 看、给主人看都用这一种写法 */
+export function addressOf(c: Conn, all: Conn[]): string {
+  if (c.kind === "server") return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
+  const via = c.via ? all.find((x) => x.id === c.via)?.name : undefined;
+  const where = `${c.host}:${c.port}${c.kind === "mysql" ? (c.database ? `/${c.database}` : "") : `/${c.db}`}`;
+  return via ? `${where} via ${via}` : where;
+}
+
+/** 参数里像密码的值进记录前打码（infra_add / infra_update 的 password、op_password） */
+const SECRET_KEY = /pass(word|phrase)?|secret|token/i;
+export function redact(args: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(args).map(([k, v]) => [k, SECRET_KEY.test(k) && v !== undefined && v !== null && v !== "" ? "***" : v]));
 }
 
 export const OUT = { default: 32 * 1024, max: 64 * 1024 };
@@ -228,7 +244,7 @@ function log(
     ...(o.session ? { session: o.session } : {}),
     ...(o.project ? { project: o.project } : {}),
     summary: (r.summary || summarize(args)).slice(0, 300),
-    args,
+    args: redact(args),
     ok: r.ok,
     ...(r.ok ? {} : { error: r.text.slice(0, 500) }),
     ms: Date.now() - at,

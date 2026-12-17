@@ -1,14 +1,10 @@
 import { dbTools } from "./tools-db.js";
-import { NO_CONNECTIONS, table, tool, visible } from "./kit.js";
+import { addressOf, NO_CONNECTIONS, table, tool, visible } from "./kit.js";
 import { redisTools } from "./tools-redis.js";
+import { manageTools, sshAliasLine } from "./tools-manage.js";
 import { serverTools } from "./tools-server.js";
 import { KIND_LABEL } from "./types.js";
-export function addressOf(c, all) {
-    if (c.kind === "server") return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
-    const via = c.via ? all.find((x)=>x.id === c.via)?.name : undefined;
-    const where = `${c.host}:${c.port}${c.kind === "mysql" ? c.database ? `/${c.database}` : "" : `/${c.db}`}`;
-    return via ? `${where} via ${via}` : where;
-}
+export { addressOf } from "./kit.js";
 export function allTools(env) {
     const list = tool(env, {
         name: "infra_list",
@@ -23,7 +19,7 @@ export function allTools(env) {
         const all = env.store.list();
         const mine = visible(env, o);
         if (!mine.length) return {
-            text: NO_CONNECTIONS
+            text: NO_CONNECTIONS + sshAliasLine()
         };
         return {
             text: table([
@@ -38,12 +34,13 @@ export function allTools(env) {
                     c.disabled ? "disabled" : c.mode === "operate" ? "operate" : "read-only",
                     addressOf(c, all),
                     c.note
-                ])),
+                ])) + sshAliasLine(),
             summary: `${mine.length} connections`
         };
     });
     return [
         list,
+        ...manageTools(env),
         ...serverTools(env),
         ...dbTools(env),
         ...redisTools(env)
@@ -55,7 +52,8 @@ export function manifestTools() {
 export const toolNames = ()=>manifestTools().map((t)=>t.name);
 export const TOOL_TIMEOUTS = {
     server_exec: 75,
-    db_execute: 75
+    db_execute: 75,
+    infra_test: 90
 };
 export function contextFor(env, o) {
     const mine = visible(env, o).filter((c)=>!c.disabled);

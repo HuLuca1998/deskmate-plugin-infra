@@ -63,10 +63,13 @@ function fake(): Fake {
 const byName = (tools: ToolSpec[], n: string) => tools.find((t) => t.name === n) as ToolSpec;
 const text = (r: { content: { text: string }[] }) => r.content.map((c) => c.text).join("");
 
-test("工具清单合宿主的规矩；免问和永远问的名字都在清单里，读的都免问、操作的都不免问", () => {
+/** 管连接的工具（product.md 第 151 条）：读的 infra_test 也不免问 */
+const MANAGE = ["infra_add", "infra_update", "infra_remove", "infra_test"];
+
+test("工具清单合宿主的规矩；免问和永远问的名字都在清单里，读的都免问（管连接的除外）、操作的都不免问", () => {
   const f = fake();
   const tools = allTools(f.env);
-  assert.equal(tools.length, 25);
+  assert.equal(tools.length, 29);
   assert.ok(tools.length <= HOST.tools);
   const names = new Set(tools.map((t) => t.name));
   assert.equal(names.size, tools.length);
@@ -80,10 +83,12 @@ test("工具清单合宿主的规矩；免问和永远问的名字都在清单�
   const always: string[] = MANIFEST.permissions.alwaysAsk;
   for (const n of [...free, ...always]) assert.ok(names.has(n), n);
   for (const t of tools) {
-    if (t.effect === "read") assert.ok(free.includes(t.name), `${t.name} 是读的，应该免问`);
+    if (MANAGE.includes(t.name)) assert.ok(!free.includes(t.name), `${t.name} 管连接，每次都要问主人`);
+    else if (t.effect === "read") assert.ok(free.includes(t.name), `${t.name} 是读的，应该免问`);
     else assert.ok(!free.includes(t.name), `${t.name} 能改东西，不该免问`);
   }
-  assert.deepEqual(always.sort(), ["db_execute", "server_exec"]);
+  for (const n of ["infra_add", "infra_update", "infra_remove"]) assert.notEqual(tools.find((t) => t.name === n)?.effect, "read", n);
+  assert.deepEqual([...always].sort(), ["db_execute", "infra_remove", "server_exec"]);
 });
 
 async function seed(f: Fake) {

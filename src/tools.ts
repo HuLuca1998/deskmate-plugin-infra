@@ -1,20 +1,15 @@
 /**
- * 交给 agent 的全部工具（adr-032 §5）：共用的 infra_list + 服务器 15 + 数据库 5 + Redis 4 = 25 个。
+ * 交给 agent 的全部工具（adr-032 §5）：共用的 infra_list + 管连接 4（product.md 第 151 条）+ 服务器 15 + 数据库 5 + Redis 4 = 29 个。
  * 开场带入（§8）也在这：本项目有启用的连接才带，五行以内。
  */
 import { dbTools } from "./tools-db.ts";
-import { type Env, NO_CONNECTIONS, table, type ToolSpec, tool, visible } from "./kit.ts";
+import { addressOf, type Env, NO_CONNECTIONS, table, type ToolSpec, tool, visible } from "./kit.ts";
 import { redisTools } from "./tools-redis.ts";
+import { manageTools, sshAliasLine } from "./tools-manage.ts";
 import { serverTools } from "./tools-server.ts";
 import { type Conn, KIND_LABEL, type Origin } from "./types.ts";
 
-/** 连接的地址：给 AI 看、给主人看都用这一种写法 */
-export function addressOf(c: Conn, all: Conn[]): string {
-  if (c.kind === "server") return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
-  const via = c.via ? all.find((x) => x.id === c.via)?.name : undefined;
-  const where = `${c.host}:${c.port}${c.kind === "mysql" ? (c.database ? `/${c.database}` : "") : `/${c.db}`}`;
-  return via ? `${where} via ${via}` : where;
-}
+export { addressOf } from "./kit.ts";
 
 export function allTools(env: Env): ToolSpec[] {
   const list = tool(
@@ -30,17 +25,17 @@ export function allTools(env: Env): ToolSpec[] {
     async (_a, o) => {
       const all = env.store.list();
       const mine = visible(env, o);
-      if (!mine.length) return { text: NO_CONNECTIONS };
+      if (!mine.length) return { text: NO_CONNECTIONS + sshAliasLine() };
       return {
         text: table(
           ["name", "kind", "mode", "address", "note"],
           mine.map((c) => [c.name, c.kind, c.disabled ? "disabled" : c.mode === "operate" ? "operate" : "read-only", addressOf(c, all), c.note]),
-        ),
+        ) + sshAliasLine(),
         summary: `${mine.length} connections`,
       };
     },
   );
-  return [list, ...serverTools(env), ...dbTools(env), ...redisTools(env)];
+  return [list, ...manageTools(env), ...serverTools(env), ...dbTools(env), ...redisTools(env)];
 }
 
 /** 工具在清单里的样子（宿主不起进程就要知道有哪些工具）：构建时写进 deskmate-plugin.json 的 tools */
@@ -53,9 +48,9 @@ export const toolNames = (): string[] => manifestTools().map((t) => t.name);
 
 /**
  * 要比宿主默认（工具 60 秒）更久的工具命令的超时（秒），构建时写进清单 commands：
- * server_exec / db_execute 远程最长跑 50 秒、再加连接。
+ * server_exec / db_execute 远程最长跑 50 秒、再加连接；infra_test 读账号、操作账号各连一次。
  */
-export const TOOL_TIMEOUTS: Record<string, number> = { server_exec: 75, db_execute: 75 };
+export const TOOL_TIMEOUTS: Record<string, number> = { server_exec: 75, db_execute: 75, infra_test: 90 };
 
 /** 对话开场带的一小段：有启用的连接才带 */
 export function contextFor(env: Env, o: Origin): { text: string; items: { id: string; title: string }[] } | undefined {

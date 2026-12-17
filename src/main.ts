@@ -1,20 +1,17 @@
 /**
  * 「服务器与数据」插件的命令（Deskmate 插件接口 3.0，adr-034）：没有常驻进程，有调用时宿主才起进程跑一条命令。
  * 每条命令都按「全新进程」来写：连接清单每次从 ctx.data 读，调用记录在 dataDir 的文件里，模块里不留要跨调用的东西。
- * - 25 个工具写在清单 tools 里（构建时由 tools.ts 生成），被调时跑同名命令；读的在 freeTools 里免问，
- *   server_exec / db_execute 在 alwaysAsk 里每次问；
+ * - 29 个工具写在清单 tools 里（构建时由 tools.ts 生成），被调时跑同名命令；读的在 freeTools 里免问，
+ *   server_exec / db_execute / infra_remove 在 alwaysAsk 里每次问；管连接的 infra_add / update / remove / test 都不免问；
  * - 连接经 ctx.resources.provide 报给宿主（宿主存着），主人在项目设置里勾哪个项目能用（product.md 第 148 条）；
  * - context：对话开场带一小段；prune：清单触发器每 6 小时清一次旧记录；
  * - 插件页 ctx.call("infra.<方法>")；改了推 "infra.changed"，有新调用推 "infra.logged"。
  */
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { Audit } from "./audit.ts";
 import type { Env } from "./kit.ts";
 import { originOf } from "./kit.ts";
 import { probe } from "./probe.ts";
-import { sshRun, sshTunnel, tcpConnect } from "./ssh.ts";
+import { sshConfigHosts, sshRun, sshTunnel, tcpConnect } from "./ssh.ts";
 import { ConnStore, readConn, type Role, type SecretsApi } from "./store.ts";
 import { addressOf, allTools, contextFor, toolNames } from "./tools.ts";
 import { type Conn, InputError, KIND_LABEL } from "./types.ts";
@@ -70,26 +67,12 @@ function view(c: Conn, all: Conn[], stored: Record<string, Role[]>) {
   return { ...c, address: addressOf(c, all), kindLabel: KIND_LABEL[c.kind], passwords: stored[c.id] ?? [] };
 }
 
-/** ~/.ssh/config 里的 Host 别名（不含通配），新建服务器时给主人挑 */
-function sshHosts(): string[] {
-  try {
-    const text = fs.readFileSync(path.join(os.homedir(), ".ssh", "config"), "utf8");
-    const out = new Set<string>();
-    for (const line of text.split("\n")) {
-      const m = /^\s*Host\s+(.+)$/i.exec(line);
-      if (!m) continue;
-      for (const h of (m[1] as string).split(/\s+/)) if (h && !/[*?!]/.test(h)) out.add(h);
-    }
-    return [...out].slice(0, 200);
-  } catch {
-    return [];
-  }
-}
-
 /** 一个工具一条命令：认来处、干活、记一行；记了就告诉开着的插件页。回 MCP 的结果（出错是 isError，不抛） */
 function toolCommand(name: string): Command {
   return async (params, ctx) => {
     const env = await envOf(ctx);
+    // 管连接的工具改了清单：和插件页一样报资源、推 infra.changed
+    env.changed = () => changed(ctx, env.store);
     const spec = allTools(env).find((t) => t.name === name);
     if (!spec) throw new Error(`no tool: ${name}`);
     const r = await spec.run(rec(params), { origin: ctx.origin });
@@ -108,7 +91,7 @@ const page: Record<string, Command> = {
     const all = store.list();
     return { connections: all.map((c) => view(c, all, stored)) };
   },
-  "infra.sshHosts": async () => ({ hosts: sshHosts() }),
+  "infra.sshHosts": async () => ({ hosts: sshConfigHosts() }),
   "infra.save": async (p, ctx) => {
     const a = rec(p);
     const { store } = await envOf(ctx);

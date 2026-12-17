@@ -4,49 +4,19 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { type CommandContext, commands } from "./main.ts";
+import { commands } from "./main.ts";
+import { fakeHost } from "./testing/fake-host.ts";
 import { manifestTools, TOOL_TIMEOUTS } from "./tools.ts";
 
 const MANIFEST = JSON.parse(fs.readFileSync(new URL("../deskmate-plugin.json", import.meta.url), "utf8"));
 
-function fakeHost() {
-  const data: Record<string, unknown> = {};
-  const secrets = new Map<string, string>();
-  const provided: { id: string; kind: string; name: string; note?: string }[][] = [];
-  const emitted: string[] = [];
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "infra-main-"));
-  /** 一次调用的 ctx：和宿主一样每次一份新的 */
-  const ctx = (origin: unknown = null): CommandContext => ({
-    dataDir,
-    origin,
-    data: {
-      get: async () => structuredClone(data),
-      write: async (k: string, v: unknown) => void (data[k] = structuredClone(v)),
-    },
-    secrets: {
-      get: async (k: string) => secrets.get(k) ?? null,
-      set: async (k: string, v: string | null) => void (v === null ? secrets.delete(k) : secrets.set(k, v)),
-      keys: async () => [...secrets.keys()],
-    },
-    resources: { provide: async (items) => void provided.push(items) },
-    emit: async (topic: string) => void emitted.push(topic),
-  });
-  const run = (name: string, params: unknown = {}, origin: unknown = null) => {
-    const fn = commands[name];
-    if (!fn) throw new Error(`no command ${name}`);
-    return fn(params, ctx(origin)) as Promise<Record<string, unknown>>;
-  };
-  return { run, data, secrets, provided, emitted, dataDir };
-}
-
-test("清单：tools 就是源码里的 25 个，每个都有同名命令；要更久的写了超时；清日志走 6 小时的触发器；接口 ^3.0", () => {
+test("清单：tools 就是源码里的 29 个，每个都有同名命令；要更久的写了超时；清日志走 6 小时的触发器；接口 ^3.0", () => {
   assert.equal(MANIFEST.engines.deskmate, "^3.0");
   assert.equal(MANIFEST.permissions.tools, true);
   assert.deepEqual(MANIFEST.tools, JSON.parse(JSON.stringify(manifestTools())), "清单 tools 过期了：npm run build");
-  assert.equal(MANIFEST.tools.length, 25);
+  assert.equal(MANIFEST.tools.length, 29);
   for (const t of MANIFEST.tools) assert.equal(typeof commands[t.name], "function", t.name);
   for (const [name, timeout] of Object.entries(TOOL_TIMEOUTS)) assert.deepEqual(MANIFEST.commands[name], { timeout }, name);
   assert.ok(Object.values(MANIFEST.commands).every((c) => (c as { timeout: number }).timeout > 60), "宿主默认 60 秒够的不写");

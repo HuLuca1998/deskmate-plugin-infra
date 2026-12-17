@@ -188,3 +188,19 @@ export function tcpConnect(host, port, timeoutMs = 10000) {
         });
     });
 }
+export function sshConfigHosts() {
+    try {
+        const text = fs.readFileSync(path.join(os.homedir(), ".ssh", "config"), "utf8");
+        const out = new Set();
+        for (const line of text.split("\n")){
+            const m = /^\s*Host\s+(.+)$/i.exec(line);
+            if (!m) continue;
+            for (const h of m[1].split(/\s+/))if (h && !/[*?!]/.test(h)) out.add(h);
+        }
+        return [
+            ...out
+        ].slice(0, 200);
+    } catch  {
+        return [];
+    }
+}

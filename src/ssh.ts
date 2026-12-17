@@ -198,3 +198,19 @@ export function tcpConnect(host: string, port: number, timeoutMs = 10000): Promi
     });
   });
 }
+
+/** ~/.ssh/config 里的 Host 别名（不含通配）：新建服务器时给主人挑、告诉 agent 能填哪些 */
+export function sshConfigHosts(): string[] {
+  try {
+    const text = fs.readFileSync(path.join(os.homedir(), ".ssh", "config"), "utf8");
+    const out = new Set<string>();
+    for (const line of text.split("\n")) {
+      const m = /^\s*Host\s+(.+)$/i.exec(line);
+      if (!m) continue;
+      for (const h of (m[1] as string).split(/\s+/)) if (h && !/[*?!]/.test(h)) out.add(h);
+    }
+    return [...out].slice(0, 200);
+  } catch {
+    return [];
+  }
+}
