@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { type CommandContext, commands } from "./main.ts";
-import { manifestTools, TOOL_TIMEOUT_S } from "./tools.ts";
+import { manifestTools, TOOL_TIMEOUTS } from "./tools.ts";
 
 const MANIFEST = JSON.parse(fs.readFileSync(new URL("../deskmate-plugin.json", import.meta.url), "utf8"));
 
@@ -42,15 +42,14 @@ function fakeHost() {
   return { run, data, secrets, provided, emitted, dataDir };
 }
 
-test("清单：tools 就是源码里的 25 个，每个都有同名命令、超时 60 秒；清日志走 6 小时的触发器；接口 ^3.0", () => {
+test("清单：tools 就是源码里的 25 个，每个都有同名命令；要更久的写了超时；清日志走 6 小时的触发器；接口 ^3.0", () => {
   assert.equal(MANIFEST.engines.deskmate, "^3.0");
   assert.equal(MANIFEST.permissions.tools, true);
   assert.deepEqual(MANIFEST.tools, JSON.parse(JSON.stringify(manifestTools())), "清单 tools 过期了：npm run build");
   assert.equal(MANIFEST.tools.length, 25);
-  for (const t of MANIFEST.tools) {
-    assert.equal(typeof commands[t.name], "function", t.name);
-    assert.deepEqual(MANIFEST.commands[t.name], { timeout: TOOL_TIMEOUT_S }, t.name);
-  }
+  for (const t of MANIFEST.tools) assert.equal(typeof commands[t.name], "function", t.name);
+  for (const [name, timeout] of Object.entries(TOOL_TIMEOUTS)) assert.deepEqual(MANIFEST.commands[name], { timeout }, name);
+  assert.ok(Object.values(MANIFEST.commands).every((c) => (c as { timeout: number }).timeout > 60), "宿主默认 60 秒够的不写");
   for (const name of Object.keys(MANIFEST.commands)) assert.equal(typeof commands[name], "function", name);
   assert.deepEqual(MANIFEST.on, [{ command: "prune", every: "6h" }]);
   for (const name of ["context", "resources", "prune", "infra.list", "infra.save", "infra.test", "infra.log"])

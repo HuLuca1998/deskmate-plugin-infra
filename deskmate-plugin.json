@@ -777,82 +777,13 @@
   ],
   "commands": {
     "infra.test": {
-      "timeout": 60
-    },
-    "infra_list": {
-      "timeout": 60
-    },
-    "server_info": {
-      "timeout": 60
-    },
-    "server_health": {
-      "timeout": 60
-    },
-    "server_ps": {
-      "timeout": 60
-    },
-    "server_ports": {
-      "timeout": 60
-    },
-    "server_ls": {
-      "timeout": 60
-    },
-    "server_read": {
-      "timeout": 60
-    },
-    "server_grep": {
-      "timeout": 60
-    },
-    "server_find": {
-      "timeout": 60
-    },
-    "server_journal": {
-      "timeout": 60
-    },
-    "docker_ps": {
-      "timeout": 60
-    },
-    "docker_logs": {
-      "timeout": 60
-    },
-    "docker_inspect": {
-      "timeout": 60
-    },
-    "docker_stats": {
-      "timeout": 60
-    },
-    "server_query": {
-      "timeout": 60
+      "timeout": 90
     },
     "server_exec": {
-      "timeout": 60
-    },
-    "db_tables": {
-      "timeout": 60
-    },
-    "db_schema": {
-      "timeout": 60
-    },
-    "db_query": {
-      "timeout": 60
-    },
-    "db_status": {
-      "timeout": 60
+      "timeout": 75
     },
     "db_execute": {
-      "timeout": 60
-    },
-    "redis_info": {
-      "timeout": 60
-    },
-    "redis_scan": {
-      "timeout": 60
-    },
-    "redis_get": {
-      "timeout": 60
-    },
-    "redis_command": {
-      "timeout": 60
+      "timeout": 75
     }
   },
   "contributes": {

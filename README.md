@@ -54,7 +54,7 @@ ACL SETUSER deskmate-ro on >… ~* +@read -@dangerous -keys +info +slowlog|get +
 
 每条命令都可能跑在一个新进程里：连接清单每次从 `ctx.data` 读，密码在 `ctx.secrets`，调用记录是 `dataDir/log/` 下按天的文件，进程里不留跨调用的东西。SSH 的连接复用交给 OpenSSH 自己的 ControlMaster（`ControlPersist=60`），MySQL、Redis 每次现开现关。
 
-- **工具**：25 个工具写在清单的 `tools` 里，被调时跑同名命令，回 MCP 结果（出错是 `isError`，不抛）。这一段和工具命令的超时（60 秒）由 `npm run build` 从 `src/tools.ts` 生成，不手改。
+- **工具**：25 个工具写在清单的 `tools` 里，被调时跑同名命令，回 MCP 结果（出错是 `isError`，不抛）。这一段由 `npm run build` 从 `src/tools.ts` 生成，不手改；宿主给工具默认等 60 秒，要更久的（`server_exec`、`db_execute` 75 秒）在 `TOOL_TIMEOUTS` 里，构建时写进清单 `commands`。
 - **`context`**：对话开场带入，本项目有启用的连接才带。
 - **资源清单**：改了连接的命令（`save` / `patch` / `remove`）当场 `ctx.resources.provide` 报一整张，宿主存着；打开插件页（`list`）时也顺手再报一次；`resources` 命令手动重报。
 - **`prune`**：清单触发器 `{ "command": "prune", "every": "6h" }`，记录只留 30 天；每次读写记录时也顺手清。
@@ -70,7 +70,7 @@ ACL SETUSER deskmate-ro on >… ~* +@read -@dangerous -keys +info +slowlog|get +
 | `save` | `{ connection, passwords: { read?, op? } }` | `{ connection }`；密码空串或不给 = 不改，`null` = 清掉 |
 | `patch` | `{ id, mode?, disabled? }` | `{ connection }` |
 | `remove` | `{ id }` | 连同密码一起删 |
-| `test` | `{ id }`，或 `{ draft, passwords }`（没存的；空密码用已存的） | `{ ok, ms, facts, warnings, error? }`；超时 60 秒 |
+| `test` | `{ id }`，或 `{ draft, passwords }`（没存的；空密码用已存的） | `{ ok, ms, facts, warnings, error? }`；超时 90 秒 |
 | `logDays` / `log` / `logDetail` / `logClear` | `{ day, conn?, failedOnly? }` 等 | 调用记录 |
 
 ## 开发与调试

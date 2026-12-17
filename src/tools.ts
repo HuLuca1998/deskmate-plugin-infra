@@ -51,8 +51,11 @@ export function manifestTools(): Omit<ToolSpec, "run">[] {
 
 export const toolNames = (): string[] => manifestTools().map((t) => t.name);
 
-/** 工具命令的超时（秒）：和宿主等工具结果的上限一样长；各工具自己的限时（远程 20～50 秒加连接 10 秒）都在这里面 */
-export const TOOL_TIMEOUT_S = 60;
+/**
+ * 要比宿主默认（工具 60 秒）更久的工具命令的超时（秒），构建时写进清单 commands：
+ * server_exec / db_execute 远程最长跑 50 秒、再加连接。
+ */
+export const TOOL_TIMEOUTS: Record<string, number> = { server_exec: 75, db_execute: 75 };
 
 /** 对话开场带的一小段：有启用的连接才带 */
 export function contextFor(env: Env, o: Origin): { text: string; items: { id: string; title: string }[] } | undefined {

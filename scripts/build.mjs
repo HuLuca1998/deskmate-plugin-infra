@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { stripTypeScriptTypes } from "node:module";
 import { fileURLToPath } from "node:url";
-import { manifestTools, TOOL_TIMEOUT_S } from "../src/tools.ts";
+import { manifestTools, TOOL_TIMEOUTS } from "../src/tools.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -43,7 +43,7 @@ for (const file of fs.readdirSync(path.join(ROOT, "ui"))) {
   }
 }
 
-// 清单：tools 整段换成源码里的；commands 里工具的超时跟着换，别的命令（页面调的）手写的留着
+// 清单：tools 整段换成源码里的；commands 里工具的超时换成 TOOL_TIMEOUTS（宿主默认 60 秒够的不写），别的命令（页面调的）手写的留着
 const MANIFEST = path.join(ROOT, "deskmate-plugin.json");
 const manifest = JSON.parse(fs.readFileSync(MANIFEST, "utf8"));
 const tools = manifestTools();
@@ -55,7 +55,7 @@ for (const [k, v] of Object.entries(manifest)) {
   if (k === "contributes") {
     next.tools = tools;
     next.on = manifest.on;
-    next.commands = { ...Object.fromEntries(others), ...Object.fromEntries(tools.map((t) => [t.name, { timeout: TOOL_TIMEOUT_S }])) };
+    next.commands = { ...Object.fromEntries(others), ...Object.fromEntries(Object.entries(TOOL_TIMEOUTS).map(([n, timeout]) => [n, { timeout }])) };
   }
   if (k !== "on") next[k] = v;
 }

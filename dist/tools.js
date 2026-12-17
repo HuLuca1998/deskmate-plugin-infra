@@ -53,7 +53,10 @@ export function manifestTools() {
     return allTools(undefined).map(({ run: _run, ...spec })=>spec);
 }
 export const toolNames = ()=>manifestTools().map((t)=>t.name);
-export const TOOL_TIMEOUT_S = 60;
+export const TOOL_TIMEOUTS = {
+    server_exec: 75,
+    db_execute: 75
+};
 export function contextFor(env, o) {
     const mine = visible(env, o).filter((c)=>!c.disabled);
     if (!mine.length) return undefined;
