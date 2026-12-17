@@ -1,0 +1,216 @@
+/**
+ * 工具这一层的测试：清单合不合宿主的规矩、只看得见本项目勾了的连接、只读连接调不了操作工具、
+ * 远程命令里主人和 AI 给的值都被引号包住、每次调用记一行、连接清单和密码怎么存。
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { Audit } from "./audit.ts";
+import type { Env, ToolSpec } from "./kit.ts";
+import type { RunResult, SshTarget } from "./ssh.ts";
+import { ConnStore, secretKey } from "./store.ts";
+import { allTools, contextFor } from "./tools.ts";
+
+const HOST = { tools: 32, name: /^[a-z][a-z0-9_]{0,47}$/, description: 1000, title: 40, schema: 8000 };
+const MANIFEST = JSON.parse(fs.readFileSync(new URL("../deskmate-plugin.json", import.meta.url), "utf8"));
+
+function memSecrets() {
+  const m = new Map<string, string>();
+  return {
+    map: m,
+    get: async (k: string) => m.get(k) ?? null,
+    set: async (k: string, v: string | null) => {
+      if (v === null) m.delete(k);
+      else m.set(k, v);
+    },
+    keys: async () => [...m.keys()],
+  };
+}
+
+interface Fake {
+  env: Env;
+  calls: { target: SshTarget; command: string }[];
+  secrets: ReturnType<typeof memSecrets>;
+  dir: string;
+  reply: (out: string, code?: number) => void;
+}
+
+function fake(): Fake {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "infra-test-"));
+  const secrets = memSecrets();
+  const store = new ConnStore({ write: async () => {} }, secrets);
+  const calls: Fake["calls"] = [];
+  let next = { out: "ok", code: 0 };
+  const env: Env = {
+    store,
+    audit: new Audit(dir),
+    ssh: async (target, command): Promise<RunResult> => {
+      calls.push({ target, command });
+      return { out: Buffer.from(next.out), truncated: false, code: next.code, sshError: "", timedOut: false, ms: 1 };
+    },
+    tunnel: () => {
+      throw new Error("no tunnel in tests");
+    },
+    tcp: async () => {
+      throw new Error("no tcp in tests");
+    },
+  };
+  return { env, calls, secrets, dir, reply: (out, code = 0) => (next = { out, code }) };
+}
+
+const byName = (tools: ToolSpec[], n: string) => tools.find((t) => t.name === n) as ToolSpec;
+const text = (r: { content: { text: string }[] }) => r.content.map((c) => c.text).join("");
+
+test("工具清单合宿主的规矩；免问和永远问的名字都在清单里，读的都免问、操作的都不免问", () => {
+  const f = fake();
+  const tools = allTools(f.env);
+  assert.equal(tools.length, 25);
+  assert.ok(tools.length <= HOST.tools);
+  const names = new Set(tools.map((t) => t.name));
+  assert.equal(names.size, tools.length);
+  for (const t of tools) {
+    assert.match(t.name, HOST.name);
+    assert.ok(t.description.length > 0 && t.description.length <= HOST.description, `${t.name} 说明 ${t.description.length} 字`);
+    assert.ok(t.title.length <= HOST.title);
+    assert.ok(JSON.stringify(t.inputSchema).length <= HOST.schema, t.name);
+  }
+  const free: string[] = MANIFEST.permissions.freeTools;
+  const always: string[] = MANIFEST.permissions.alwaysAsk;
+  for (const n of [...free, ...always]) assert.ok(names.has(n), n);
+  for (const t of tools) {
+    if (t.effect === "read") assert.ok(free.includes(t.name), `${t.name} 是读的，应该免问`);
+    else assert.ok(!free.includes(t.name), `${t.name} 能改东西，不该免问`);
+  }
+  assert.deepEqual(always.sort(), ["db_execute", "server_exec"]);
+});
+
+async function seed(f: Fake) {
+  const web = await f.env.store.save({ kind: "server", name: "web", host: "10.0.0.5", user: "deploy", note: "nginx + app" });
+  const ops = await f.env.store.save({ kind: "server", name: "ops", host: "10.0.0.6", user: "reader", opUser: "admin", mode: "operate" });
+  const db = await f.env.store.save({ kind: "mysql", name: "orders", host: "db", user: "ro", database: "orders", via: web.id }, { read: "s3cret" });
+  return { web, ops, db };
+}
+
+test("只看得见本项目勾了的：没勾的按名字点也说没有，不透露它存在；没来处的什么都没有", async () => {
+  const f = fake();
+  const { web, ops } = await seed(f);
+  const tools = allTools(f.env);
+  const list = byName(tools, "infra_list");
+  const none = await list.run({}, {});
+  assert.match(text(none), /No connections are enabled for this project/);
+  const only = text(await list.run({}, { origin: { project: "p1", resources: [web.id] } }));
+  assert.match(only, /web/);
+  assert.doesNotMatch(only, /ops/);
+  const info = byName(tools, "server_info");
+  const r = await info.run({ connection: "ops" }, { origin: { project: "p1", resources: [web.id] } });
+  assert.equal(r.isError, true);
+  assert.match(text(r), /No connection named "ops" here\. Available: web/);
+  assert.equal(f.calls.length, 0, "没勾的连接一次 ssh 都不该发");
+  // 只有一台时可以不说名字
+  f.reply("## system");
+  await info.run({}, { origin: { project: "p1", resources: [web.id] } });
+  assert.equal(f.calls[0]?.target.host, "10.0.0.5");
+  assert.equal(f.calls[0]?.target.user, "deploy");
+  void ops;
+});
+
+test("只读连接调不了操作工具；可操作的用操作账号；停用的谁都调不了", async () => {
+  const f = fake();
+  const { web, ops } = await seed(f);
+  const tools = allTools(f.env);
+  const exec = byName(tools, "server_exec");
+  const origin = { origin: { project: "p", resources: [web.id, ops.id] } };
+  const ro = await exec.run({ connection: "web", command: "id" }, origin);
+  assert.equal(ro.isError, true);
+  assert.match(text(ro), /read-only/);
+  assert.equal(f.calls.length, 0);
+  f.reply("uid=0(root)", 0);
+  const ok = await exec.run({ connection: "ops", command: "systemctl restart app" }, origin);
+  assert.equal(ok.isError, undefined, text(ok));
+  assert.equal(f.calls[0]?.target.user, "admin", "操作走操作账号");
+  assert.match(f.calls[0]?.command ?? "", /systemctl restart app/);
+  assert.match(text(ok), /\[exit 0\]/);
+  await f.env.store.patch(ops.id, { disabled: true });
+  const off = await exec.run({ connection: "ops", command: "id" }, origin);
+  assert.match(text(off), /disabled/);
+});
+
+test("远程命令里 AI 给的值都包在引号里：路径、模式、容器名带 $() 也只是字面", async () => {
+  const f = fake();
+  const { web } = await seed(f);
+  const tools = allTools(f.env);
+  const origin = { origin: { project: "p", resources: [web.id] } };
+  const evil = "$(echo PWNED)";
+  await byName(tools, "server_read").run({ path: `/var/log/${evil}.log`, tail: 5 }, origin);
+  await byName(tools, "server_grep").run({ pattern: `a'b${evil}`, path: "/var/log/app.log" }, origin);
+  await byName(tools, "docker_logs").run({ container: `x;${evil}` }, origin);
+  await byName(tools, "server_ps").run({ filter: `\`echo PWNED\`` }, origin);
+  for (const c of f.calls) {
+    // 命令被 shellQuote 两层包住：注入的片段只出现在单引号里
+    const unquoted = c.command.replace(/'(?:[^']|'\\'')*'/g, "''");
+    assert.doesNotMatch(unquoted, /PWNED/, c.command);
+  }
+  const q = await byName(tools, "server_query").run({ argv: ["sh", "-c", "id"] }, origin);
+  assert.equal(q.isError, true);
+  assert.equal(f.calls.length, 4, "白名单外的命令不发出去");
+});
+
+test("每次调用记一行：成功的、失败的都有，参数和结果能点开", async () => {
+  const f = fake();
+  const { web } = await seed(f);
+  const tools = allTools(f.env);
+  const origin = { origin: { project: "p", session: "s1", resources: [web.id] } };
+  f.reply("hello");
+  await byName(tools, "server_ls").run({ path: "/srv" }, origin);
+  await byName(tools, "server_ls").run({}, origin);
+  const day = f.env.audit.days()[0] as string;
+  const lines = f.env.audit.list(day);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0]?.ok, false, "新的在前：缺 path 的那次失败");
+  assert.equal(lines[1]?.summary, "/srv");
+  assert.equal(lines[1]?.connName, "web");
+  assert.equal(lines[1]?.session, "s1");
+  const d = f.env.audit.detail(day, lines[1]?.id as string);
+  assert.deepEqual(d?.args, { path: "/srv" });
+  assert.match(d?.output ?? "", /hello/);
+  assert.equal(f.env.audit.list(day, { failedOnly: true }).length, 1);
+});
+
+test("开场带入：本项目有启用的连接才带，带名字和模式", async () => {
+  const f = fake();
+  const { web, ops } = await seed(f);
+  assert.equal(contextFor(f.env, { resources: [] }), undefined);
+  const c = contextFor(f.env, { project: "p", resources: [web.id, ops.id] });
+  assert.match(c?.text ?? "", /web \(服务器, read-only\)/);
+  assert.match(c?.text ?? "", /ops \(服务器, operate\)/);
+  await f.env.store.patch(web.id, { disabled: true });
+  await f.env.store.patch(ops.id, { disabled: true });
+  assert.equal(contextFor(f.env, { project: "p", resources: [web.id, ops.id] }), undefined);
+});
+
+test("连接清单：名字规矩、重名、种类不能改；经过的服务器要在；密码进密钥、删了一起删", async () => {
+  const f = fake();
+  const s = f.env.store;
+  await assert.rejects(s.save({ kind: "server", name: "Bad Name", host: "h" }), /名字只用小写/);
+  await assert.rejects(s.save({ kind: "server", name: "a", host: "-oProxyCommand=x" }), /不能以 - 开头/);
+  await assert.rejects(s.save({ kind: "mysql", name: "m", host: "h", user: "u", via: "cdeadbeef0000" }), /经过的服务器不在了/);
+  const web = await s.save({ kind: "server", name: "web", host: "h" });
+  await assert.rejects(s.save({ kind: "redis", name: "web", host: "h" }), /已经有叫 web/);
+  await assert.rejects(s.save({ id: web.id, kind: "redis", name: "web", host: "h" }), /种类不能改/);
+  const db = await s.save({ kind: "mysql", name: "db", host: "h", user: "u", via: web.id }, { read: "pw1", op: "pw2" });
+  assert.equal(f.secrets.map.get(secretKey(db.id, "read")), "pw1");
+  assert.deepEqual((await s.stored())[db.id]?.sort(), ["op", "read"]);
+  assert.ok(!JSON.stringify(s.list()).includes("pw1"), "密码不进连接清单");
+  await assert.rejects(s.remove(web.id), /经过这台服务器/);
+  await s.save({ id: db.id, kind: "mysql", name: "db", host: "h", user: "u" }, { op: null });
+  assert.equal(f.secrets.map.has(secretKey(db.id, "op")), false, "给 null 删掉");
+  assert.equal(f.secrets.map.get(secretKey(db.id, "read")), "pw1", "不给不动");
+  await s.remove(db.id);
+  assert.equal(f.secrets.map.size, 0);
+  // 读存盘：坏条目丢掉
+  s.load({ connections: [{ id: "nope", kind: "server", name: "x", host: "h" }, { id: web.id, kind: "server", name: "web", host: "h", mode: "operate" }, 42] });
+  assert.equal(s.list().length, 1);
+  assert.equal(s.list()[0]?.mode, "operate");
+});

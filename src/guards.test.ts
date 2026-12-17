@@ -1,0 +1,174 @@
+/**
+ * 闸门的测试：SQL 切分与只读判定、命令拼接的引号、server_query 白名单、Redis 拦截表。
+ * 拼出来的命令在本机 sh 里真跑一遍：注入用无害的 echo PWNED 当记号，出现单独一行 PWNED 就是被执行了。
+ */
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import test from "node:test";
+import { checkQuery } from "./query-rules.ts";
+import { blockedCommand } from "./redis.ts";
+import { joinArgv, readExit, shellQuote, wrapRemote } from "./shell.ts";
+import { crossDatabaseProblem, qualifiedDatabases, readOnlyProblem, splitSql } from "./sql.ts";
+
+test("SQL 切分：引号、注释里的分号不算；DELIMITER；版本化注释保留", () => {
+  assert.deepEqual(splitSql("select 1; select ';' ; -- a;b\nselect 2 # x;y\n"), ["select 1", "select ';'", "select 2"]);
+  assert.deepEqual(splitSql("select `a;b` from t; /* ; */ select 3"), ["select `a;b` from t", "select 3"]);
+  assert.deepEqual(splitSql("DELIMITER $$\ncreate procedure p() begin select 1; end$$\nDELIMITER ;\nselect 2;"), [
+    "create procedure p() begin select 1; end",
+    "select 2",
+  ]);
+  assert.deepEqual(splitSql("/*!40101 SET NAMES utf8 */; select 1"), ["/*!40101 SET NAMES utf8 */", "select 1"]);
+  assert.deepEqual(splitSql("select 'it''s'; select \"a\\\";b\""), ["select 'it''s'", 'select "a\\";b"']);
+});
+
+test("只读判定：白名单放行；写、锁、INTO、CALL 都拦", () => {
+  for (const ok of ["SELECT * FROM t", "  (select 1)", "show tables", "EXPLAIN select 1", "desc t", "with x as (select 1) select * from x", "/* hi */ select 1", "select 'update' as w", "select * from t where note = 'delete me'"])
+    assert.equal(readOnlyProblem(ok), undefined, ok);
+  for (const bad of [
+    "update t set a=1",
+    "delete from t",
+    "insert into t values (1)",
+    "drop table t",
+    "call p()",
+    "set global x=1",
+    "with x as (select 1) delete from t",
+    "select * from t into outfile '/tmp/x'",
+    "select 1 into @v",
+    "select * from t for update",
+    "select * from t lock in share mode",
+    "select * from t for share",
+    "grant select on db.* to someone",
+    "",
+  ])
+    assert.ok(readOnlyProblem(bad), bad);
+});
+
+test("跨库：表位置上明写别的库拒绝；别名、字符串里的不算；系统库放行", () => {
+  assert.deepEqual(qualifiedDatabases("select u.id from app.users u join other.t on 1"), ["app", "other"]);
+  assert.deepEqual(qualifiedDatabases("select * from `other-db` . users"), ["other-db"]);
+  assert.equal(crossDatabaseProblem("select u.id from users u where note='x.y'", "app"), undefined);
+  assert.equal(crossDatabaseProblem("select * from app.users", "app"), undefined);
+  assert.equal(crossDatabaseProblem("select * from information_schema.tables", "app"), undefined);
+  assert.ok(crossDatabaseProblem("select * from billing.invoices", "app"));
+  assert.equal(crossDatabaseProblem("select * from billing.invoices", undefined), undefined);
+});
+
+/** 在本机 sh 里跑 printf：每个参数原样一行 */
+const echo = (args: string[]) => execFileSync("sh", ["-c", `printf '%s\\n' ${joinArgv(args)}`], { encoding: "utf8" });
+
+test("shellQuote：引号、$()、反引号、换行、分号、- 开头都原样当参数；NUL 拒绝", () => {
+  const nasty = ["it's", "$(echo PWNED)", "`echo PWNED`", "a\nb", "x; echo PWNED", "-n", "", "*", "$HOME", "\\", "'\"'", "a | echo PWNED"];
+  const out = echo(nasty);
+  assert.equal(out, `${nasty.join("\n")}\n`);
+  assert.ok(!out.split("\n").includes("PWNED"), "注入的命令没被执行");
+  assert.equal(shellQuote("plain/path.log"), "plain/path.log");
+  assert.equal(shellQuote("-n"), "'-n'");
+  assert.throws(() => shellQuote("a\0b"));
+});
+
+test("wrapRemote：限量、退出码另走标准错误、标准输入是空的、脚本里的值不被二次展开", () => {
+  const exec = (script: string, maxBytes = 100) => {
+    try {
+      // 标准输入给一行字：远程那头必须读不到（ssh 的标准输入不该流进脚本）
+      return execFileSync("sh", ["-c", wrapRemote(script, { timeout: 5, maxBytes })], { encoding: "utf8", input: "LEAKED\n" });
+    } catch (e) {
+      return (e as { stdout: string }).stdout;
+    }
+  };
+  assert.equal(exec("echo hi"), "hi\n");
+  assert.equal(exec("yes | head -c 5000").length, 101, "远程那头就截在 maxBytes+1");
+  assert.equal(exec("cat; echo done"), "done\n", "标准输入是 /dev/null，cat 不会卡住");
+  assert.equal(exec(`printf '%s\\n' ${shellQuote("$(echo PWNED)")}`), "$(echo PWNED)\n");
+  assert.deepEqual(readExit("boom\n__dm_exit=3\n"), { code: 3, rest: "boom" });
+  assert.deepEqual(readExit("ssh: connect refused"), { code: undefined, rest: "ssh: connect refused" });
+});
+
+test("wrapRemote：退出码写在标准错误最后一行", () => {
+  const err = (() => {
+    try {
+      return execFileSync("sh", ["-c", `${wrapRemote("echo out; exit 7", { timeout: 5, maxBytes: 100 })} 2>&1 >/dev/null`], { encoding: "utf8" });
+    } catch (e) {
+      return (e as { stdout: string }).stdout;
+    }
+  })();
+  assert.equal(readExit(err).code, 7);
+});
+
+test("server_query：白名单里的放行并补参数；能写、能执行的都拒绝", () => {
+  const ok = (argv: string[]) => {
+    const r = checkQuery(argv);
+    assert.ok("argv" in r, `${argv.join(" ")} 应该放行：${"error" in r ? r.error : ""}`);
+    return (r as { argv: string[] }).argv;
+  };
+  const no = (argv: unknown) => assert.ok("error" in checkQuery(argv), `${JSON.stringify(argv)} 应该拒绝`);
+  ok(["cat", "/etc/nginx/nginx.conf"]);
+  ok(["nginx", "-T"]);
+  ok(["crontab", "-l"]);
+  ok(["crontab", "-u", "www", "-l"]);
+  assert.deepEqual(ok(["top"]).slice(0, 4), ["top", "-b", "-n", "1"]);
+  assert.ok(ok(["journalctl", "-u", "x"]).includes("--no-pager"));
+  assert.ok(ok(["systemctl", "status", "nginx"]).includes("--no-pager"));
+  assert.ok(ok(["docker", "stats"]).includes("--no-stream"));
+  ok(["docker", "compose", "-f", "/srv/app/compose.yml", "ps"]);
+  ok(["ip", "addr"]);
+  ok(["ip", "route", "get", "1.1.1.1"]);
+  assert.deepEqual(ok(["ping", "example.com"]).slice(0, 3), ["ping", "-c", "4"]);
+  const c = ok(["curl", "-sS", "http://127.0.0.1/health"]);
+  assert.equal(c[c.indexOf("--proto") + 1], "=http,https", "只许 http/https，file:// 之类读不了");
+  assert.equal(c[c.indexOf("--proto-redir") + 1], "=http,https");
+  assert.ok(c.includes("--max-time"));
+  ok(["openssl", "x509", "-noout", "-in", "/etc/ssl/a.pem", "-dates"]);
+  for (const bad of [
+    ["bash", "-c", "id"],
+    ["sh", "-c", "id"],
+    ["awk", "{print}"],
+    ["sed", "-i", "s/a/b/", "f"],
+    ["python3"],
+    ["tee", "somefile"],
+    ["xargs", "echo"],
+    ["rm", "somefile"],
+    ["/bin/cat", "x"],
+    ["find", ".", "-delete"],
+    ["find", ".", "-exec", "echo", "{}", ";"],
+    ["find", ".", "-fprint", "out.txt"],
+    ["date", "-s", "2020-01-01"],
+    ["hostname", "newname"],
+    ["tail", "-f", "/var/log/syslog"],
+    ["dmesg", "-C"],
+    ["ss", "-K", "dst", "192.0.2.1"],
+    ["journalctl", "--vacuum-time=1s"],
+    ["systemctl", "restart", "nginx"],
+    ["systemctl", "stop", "nginx"],
+    ["docker", "rm", "x"],
+    ["docker", "exec", "x", "sh"],
+    ["docker", "-H", "tcp://x", "ps"],
+    ["docker", "compose", "down"],
+    ["docker", "logs", "-f", "x"],
+    ["crontab", "-r"],
+    ["crontab", "newtab.txt"],
+    ["nginx", "-s", "stop"],
+    ["nginx"],
+    ["curl", "-X", "POST", "http://x"],
+    ["curl", "-d", "a=1", "http://x"],
+    ["curl", "-o", "out.html", "http://x"],
+    ["curl", "--output=out.html", "http://x"],
+    ["ip", "link", "set", "eth0", "down"],
+    ["ping", "-f", "x"],
+    ["ping", "-c", "100", "x"],
+    ["openssl", "req", "-new"],
+    ["openssl", "x509", "-in", "a.pem"],
+    ["sar", "-o", "out.sar"],
+    ["file", "-C", "-m", "x"],
+  ])
+    no(bad);
+  no([]);
+  no("cat /etc/hosts");
+  no(["cat", "a\0b"]);
+});
+
+test("redis_command 的拦截表：大小写都认，子命令也认", () => {
+  for (const bad of [["flushall"], ["FLUSHDB", "ASYNC"], ["config", "set", "dir", "/x"], ["ACL", "SETUSER", "x"], ["shutdown"], ["MONITOR"], ["subscribe", "c"], ["blpop", "k", "0"], ["xread", "BLOCK", "0", "STREAMS", "s", "$"], ["client", "kill", "id", "1"], ["select", "2"]])
+    assert.ok(blockedCommand(bad), bad.join(" "));
+  for (const ok of [["DEL", "k"], ["config", "get", "maxmemory"], ["SET", "k", "v"], ["xread", "COUNT", "1", "STREAMS", "s", "0"], ["acl", "whoami"]])
+    assert.equal(blockedCommand(ok), undefined, ok.join(" "));
+});

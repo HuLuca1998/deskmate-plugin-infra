@@ -1,0 +1,57 @@
+# 靶场（adr-032 §10 第 2 层）：真 MySQL 8、真 Redis 7，各带一个只读账号和一个能写的账号；
+# box-alpine（BusyBox）和 redis 容器（Debian，GNU 工具）用来跑服务器那几个工具的脚本。
+# 只用本机已有的官方镜像；端口只绑 127.0.0.1。起：npm run fixture；停：npm run fixture:down
+name: deskmate-infra-fixture
+services:
+  mysql:
+    image: mysql:8.0
+    command: ["--log-bin-trust-function-creators=1"]
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpw
+      MYSQL_DATABASE: app
+    ports: ["127.0.0.1:43306:3306"]
+    volumes: ["./mysql-init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck:
+      test: ["CMD", "mysql", "-h127.0.0.1", "-uroot", "-prootpw", "-e", "select count(*) from app.orders"]
+      interval: 2s
+      retries: 90
+  redis:
+    image: redis:7
+    command:
+      - redis-server
+      - --requirepass
+      - rootpw
+      - --user
+      - ro
+      - "on"
+      - ">ropw"
+      - "~*"
+      - "+@read"
+      - "-@dangerous"
+      - "+info"
+      - "+slowlog|get"
+      - "+latency|latest"
+      - "+client|list"
+      - "+memory|usage"
+      - "+select"
+      - "+role"
+      - --user
+      - rw
+      - "on"
+      - ">rwpw"
+      - "~*"
+      - "&*"
+      - "+@all"
+      - "-@dangerous"
+      - "+info"
+      - "+select"
+    ports: ["127.0.0.1:46379:6379"]
+    volumes: ["./redis-seed.sh:/seed.sh:ro", "./box-seed.sh:/box-seed.sh:ro"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "rootpw", "--no-auth-warning", "ping"]
+      interval: 1s
+      retries: 30
+  box-alpine:
+    image: alpine:3
+    command: ["sleep", "infinity"]
+    volumes: ["./box-seed.sh:/seed.sh:ro"]

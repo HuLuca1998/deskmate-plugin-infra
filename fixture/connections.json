@@ -1,0 +1,9 @@
+{
+  "connections": [
+    { "kind": "server", "name": "box", "host": "deskmate-infra-fixture-redis-1", "note": "Debian 靶场" },
+    { "kind": "server", "name": "alpine", "host": "deskmate-infra-fixture-box-alpine-1" },
+    { "kind": "mysql", "name": "db", "host": "127.0.0.1", "port": 43306, "user": "ro", "database": "app", "password": "ropw" },
+    { "kind": "mysql", "name": "db-op", "host": "127.0.0.1", "port": 43306, "user": "ro", "opUser": "rw", "database": "app", "mode": "operate", "password": "ropw", "opPassword": "rwpw" },
+    { "kind": "redis", "name": "cache", "host": "127.0.0.1", "port": 46379, "user": "ro", "password": "ropw" }
+  ]
+}
