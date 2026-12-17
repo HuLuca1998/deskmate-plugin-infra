@@ -52,7 +52,7 @@ ACL SETUSER deskmate-ro on >… ~* +@read -@dangerous -keys +info +slowlog|get +
 
 ## 页面和后台怎么说话
 
-页面用 `ctx.call("infra.<方法>", params)`。宿主会把处理函数抛出的错吞成 `err.internal`，所以**出错时后台回 `{ failed: 原因 }`**，页面的 `call()` 再把它抛出来。后台改了连接广播 `infra.changed`，有新调用广播 `infra.logged`（300ms 合一次）。
+页面用 `ctx.call("infra.<方法>", params)`。出错时后台回 `{ failed: 原因 }`，页面的 `call()` 再把它抛出来（写的时候宿主还会把处理函数抛的错吞成 `err.internal`；接口 2.3 起宿主会把原因带给页面，两样都认）。后台改了连接广播 `infra.changed`，有新调用广播 `infra.logged`（300ms 合一次）。
 
 | 方法（前缀 `infra.`） | 参数 | 返回 |
 | --- | --- | --- |
