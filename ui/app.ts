@@ -1,6 +1,6 @@
 /**
  * 「服务器与数据」页：连接的增删改、测试、只读 / 可操作，和调用记录。状态在这，画法在 view.ts。
- * 后台改了推 infra.changed，有新调用推 infra.logged，后台（重新）起来推 infra.ready。
+ * 都经 ctx.call 调插件的命令（插件接口 3.0：有调用才起进程）；命令改了连接推 infra.changed，有新调用推 infra.logged。
  */
 // @ts-expect-error 由 Deskmate 插件宿主在运行时提供
 import { connect } from "/__deskmate/sdk.js";
@@ -37,12 +37,8 @@ const state: State = {
   log: { days: [], day: todayKey(), conn: "", failedOnly: false, entries: [], loaded: false, detail: null },
 };
 
-/** 调后台；后台回 { failed } 就当出错抛出（见 src/main.ts 注册处） */
-async function call<T>(op: string, args?: unknown): Promise<T> {
-  const r = await ctx.call<T | { failed: string }>(`infra.${op}`, args ?? {});
-  if (r && typeof r === "object" && typeof (r as { failed?: unknown }).failed === "string") throw new Error((r as { failed: string }).failed);
-  return r as T;
-}
+/** 调插件的命令 infra.<op>；命令抛的错宿主原样带过来（message 就是那句话） */
+const call = <T>(op: string, args?: unknown): Promise<T> => ctx.call<T>(`infra.${op}`, args ?? {});
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error:\s*/, "");
 
 function applyTheme(t: HostTheme | undefined) {
@@ -400,7 +396,6 @@ async function main() {
   bind();
   render();
   ctx.onMessage("infra.changed", () => void loadConns());
-  ctx.onMessage("infra.ready", () => void loadConns());
   ctx.onMessage("infra.logged", () => {
     if (state.tab === "log" && state.log.day === todayKey()) void loadLog();
   });

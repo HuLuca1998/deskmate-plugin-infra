@@ -10,7 +10,7 @@ const dayOf = (t)=>{
 };
 export class Audit {
     dir;
-    seq = 0;
+    seq = Math.floor(Math.random() * 1000);
     constructor(dataDir){
         this.dir = path.join(dataDir, "log");
         fs.mkdirSync(this.dir, {

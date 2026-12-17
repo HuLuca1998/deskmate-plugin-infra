@@ -26,11 +26,7 @@ const state = {
         detail: null
     }
 };
-async function call(op, args) {
-    const r = await ctx.call(`infra.${op}`, args ?? {});
-    if (r && typeof r === "object" && typeof r.failed === "string") throw new Error(r.failed);
-    return r;
-}
+const call = (op, args)=>ctx.call(`infra.${op}`, args ?? {});
 const msg = (e)=>(e instanceof Error ? e.message : String(e)).replace(/^Error:\s*/, "");
 function applyTheme(t) {
     if (!t) return;
@@ -423,7 +419,6 @@ async function main() {
     bind();
     render();
     ctx.onMessage("infra.changed", ()=>void loadConns());
-    ctx.onMessage("infra.ready", ()=>void loadConns());
     ctx.onMessage("infra.logged", ()=>{
         if (state.tab === "log" && state.log.day === todayKey()) void loadLog();
     });

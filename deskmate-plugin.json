@@ -2,9 +2,9 @@
   "id": "infra",
   "name": "服务器与数据",
   "description": "让 agent 安全地查服务器、MySQL 和 Redis：读的工具随便用，能改东西的只在主人打开「可操作」的连接上、每次都问主人。连接按项目勾选，项目设置里没勾的看不见。",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "engines": {
-    "deskmate": "^2.3"
+    "deskmate": "^3.0"
   },
   "main": "dist/main.js",
   "ui": "dist/ui",
@@ -39,6 +39,821 @@
       "server_exec",
       "db_execute"
     ]
+  },
+  "tools": [
+    {
+      "name": "infra_list",
+      "title": "服务器与数据",
+      "description": "List the servers, databases and Redis instances this project may use: name, kind, mode (read-only or operate), address and the owner's note. Call it first when you do not know which connection to use. It does not test connectivity.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "server_info",
+      "title": "服务器概况",
+      "description": "Server overview in one round trip: OS, kernel, uptime and load, CPUs, memory, disk and inode usage per mount, time and timezone, interfaces and traffic.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          }
+        }
+      }
+    },
+    {
+      "name": "server_health",
+      "title": "服务器体检",
+      "description": "Quick health check: recent kernel errors and OOM kills, failed systemd units, filesystems over 85% (space and inodes), load vs CPUs, memory and swap, zombie count, clock sync, top CPU processes. Start here when something is wrong.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          }
+        }
+      }
+    },
+    {
+      "name": "server_ps",
+      "title": "进程",
+      "description": "List processes sorted by CPU or memory, optionally filtered by a substring of the command line.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "cpu",
+              "mem"
+            ],
+            "description": "Default cpu"
+          },
+          "filter": {
+            "type": "string",
+            "description": "Case-insensitive substring of the command line"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Default 30"
+          }
+        }
+      }
+    },
+    {
+      "name": "server_ports",
+      "title": "端口与连接",
+      "description": "Listening TCP/UDP ports with their processes, plus connection state counts (ss -s and per-state totals). Process names need root; without it they show as empty.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Only this port"
+          }
+        }
+      }
+    },
+    {
+      "name": "server_ls",
+      "title": "列目录",
+      "description": "List a directory: type and permissions, size, mtime, owner, path, symlink target. Sort by mtime (newest first), size (largest first) or name.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path"
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3,
+            "description": "Default 1"
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "mtime",
+              "size",
+              "name"
+            ],
+            "description": "Default name"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Default 200"
+          }
+        }
+      }
+    },
+    {
+      "name": "server_read",
+      "title": "读文件",
+      "description": "Read a text file with line numbers: a range (offset/limit) or the last N lines (tail). .gz files are decompressed. Binary files are refused. Max 64KB per call.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "First line (1-based). Default 1"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "description": "Lines to read. Default 300"
+          },
+          "tail": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "description": "Read the last N lines instead (best for logs)"
+          }
+        }
+      }
+    },
+    {
+      "name": "server_grep",
+      "title": "搜内容",
+      "description": "Search file contents (grep -E). For a directory, give include (e.g. *.log) to keep it bounded; node_modules and .git are skipped. .gz files use zgrep.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Extended regex (or literal with fixed=true)"
+          },
+          "path": {
+            "type": "string",
+            "description": "File or directory"
+          },
+          "include": {
+            "type": "string",
+            "description": "Glob for files in a directory, e.g. *.log (required for directories)"
+          },
+          "context": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5,
+            "description": "Lines around each match. Default 0"
+          },
+          "ignore_case": {
+            "type": "boolean"
+          },
+          "fixed": {
+            "type": "boolean",
+            "description": "Treat pattern as a literal string"
+          },
+          "max_matches": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "Default 100"
+          }
+        }
+      }
+    },
+    {
+      "name": "server_find",
+      "title": "找文件",
+      "description": "Find files by name glob, type, minimum size and modification age. Good for big files and recently written logs. Never deletes or executes anything.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "path": {
+            "type": "string",
+            "description": "Where to start"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name glob, e.g. *.log"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "f",
+              "d"
+            ]
+          },
+          "min_size": {
+            "type": "string",
+            "description": "e.g. 100M, 1G, 500k"
+          },
+          "modified_within_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 525600
+          },
+          "max_depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Default 5"
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "size",
+              "mtime"
+            ],
+            "description": "Default mtime (newest first)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "Default 100"
+          }
+        }
+      }
+    },
+    {
+      "name": "server_journal",
+      "title": "系统日志",
+      "description": "systemd journal: filter by unit, time range, priority and a regex. Newest lines last.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "unit": {
+            "type": "string",
+            "description": "e.g. nginx or nginx.service"
+          },
+          "since": {
+            "type": "string",
+            "description": "e.g. \"1 hour ago\", \"2025-01-01 10:00\""
+          },
+          "until": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "emerg",
+              "alert",
+              "crit",
+              "err",
+              "warning",
+              "notice",
+              "info",
+              "debug"
+            ]
+          },
+          "grep": {
+            "type": "string",
+            "description": "Case-insensitive extended regex"
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Default 200"
+          }
+        }
+      }
+    },
+    {
+      "name": "docker_ps",
+      "title": "容器",
+      "description": "Containers: name, image, status, uptime, ports, plus restart count, health, last exit code and OOM flag. Restart counts > 0 usually point at the problem.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Include stopped containers. Default true"
+          }
+        }
+      }
+    },
+    {
+      "name": "docker_logs",
+      "title": "容器日志",
+      "description": "Container logs with timestamps: last N lines, a time window, optionally filtered by a regex.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "container": {
+            "type": "string",
+            "description": "Name or id"
+          },
+          "tail": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000,
+            "description": "Default 200"
+          },
+          "since": {
+            "type": "string",
+            "description": "e.g. \"30m\", \"2h\", \"2025-01-01T10:00:00\""
+          },
+          "until": {
+            "type": "string"
+          },
+          "grep": {
+            "type": "string",
+            "description": "Case-insensitive extended regex"
+          }
+        }
+      }
+    },
+    {
+      "name": "docker_inspect",
+      "title": "容器详情",
+      "description": "Compact container details: image, command, state and exit code, OOM flag, restart policy and count, health check log, mounts, ports, networks, compose labels (project working dir and config files on the server), env var NAMES (values are hidden).",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "container": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "container"
+        ]
+      }
+    },
+    {
+      "name": "docker_stats",
+      "title": "容器资源",
+      "description": "One snapshot of container CPU, memory, network and block IO, PIDs.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "containers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "description": "Default: all running"
+          }
+        }
+      }
+    },
+    {
+      "name": "server_query",
+      "title": "只读命令",
+      "description": "Run one read-only command given as argv (no shell: no pipes, redirects, ; or $()). Only allow-listed programs with read-only flags: cat crontab curl date df dig dmesg docker du egrep fgrep file find free getent grep groups head host hostname id iostat ip journalctl last ls lsblk lscpu lsof md5sum mpstat netstat nginx nproc nslookup openssl pgrep pidstat ping ps readlink realpath sar sha1sum sha256sum ss stat systemctl tail top uname uptime vmstat w wc whoami zcat zgrep. E.g. [\"nginx\",\"-T\"], [\"crontab\",\"-l\"], [\"curl\",\"-sS\",\"http://127.0.0.1:8080/health\"], [\"cat\",\"/proc/1234/limits\"], [\"openssl\",\"s_client\",\"-connect\",\"example.com:443\"]. Anything else: server_exec on an operate-mode connection.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "argv"
+        ]
+      }
+    },
+    {
+      "name": "server_exec",
+      "title": "执行命令",
+      "description": "OPERATE: run any shell command (bash) on an operate-mode server. The owner approves every call and sees the exact command. No TTY: interactive commands and sudo password prompts fail instead of hanging. Default timeout 30s, max 50s. Prefer the read tools for looking around.",
+      "effect": "outward",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Server connection name (see infra_list). Optional if the project has only one server."
+          },
+          "command": {
+            "type": "string",
+            "description": "Full command line"
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Seconds, default 30"
+          }
+        },
+        "required": [
+          "command"
+        ]
+      }
+    },
+    {
+      "name": "db_tables",
+      "title": "表清单",
+      "description": "List tables of the database with engine, estimated rows, data and index size (MB) and comment. If the connection is not bound to a database and none is given, lists databases instead.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Database connection name (see infra_list). Optional if the project has only one database."
+          },
+          "database": {
+            "type": "string",
+            "description": "Only for connections not bound to a database"
+          },
+          "like": {
+            "type": "string",
+            "description": "SQL LIKE pattern on the table name, e.g. order%"
+          }
+        }
+      }
+    },
+    {
+      "name": "db_schema",
+      "title": "表结构",
+      "description": "CREATE TABLE statements (columns, types, indexes, foreign keys) for up to 10 tables or views.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Database connection name (see infra_list). Optional if the project has only one database."
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 10
+          },
+          "database": {
+            "type": "string",
+            "description": "Only for connections not bound to a database"
+          }
+        },
+        "required": [
+          "tables"
+        ]
+      }
+    },
+    {
+      "name": "db_query",
+      "title": "查询",
+      "description": "Run read-only SQL (SELECT, SHOW, DESC, EXPLAIN, WITH ... SELECT; several separated by ;) inside a READ ONLY transaction with a 30s server-side limit. Results are tab-separated; reading stops at the row limit and long cells are cut at 2KB. Prefer aggregates and LIMIT; EXPLAIN first on big tables.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Database connection name (see infra_list). Optional if the project has only one database."
+          },
+          "sql": {
+            "type": "string"
+          },
+          "max_rows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Per result. Default 500"
+          }
+        },
+        "required": [
+          "sql"
+        ]
+      }
+    },
+    {
+      "name": "db_status",
+      "title": "数据库现场",
+      "description": "What the database is doing now: key status counters, running statements (processlist), open transactions and their age, lock waits, replication state. Without the PROCESS privilege only this account's own threads are visible.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Database connection name (see infra_list). Optional if the project has only one database."
+          }
+        }
+      }
+    },
+    {
+      "name": "db_execute",
+      "title": "执行 SQL",
+      "description": "OPERATE: run any SQL on an operate-mode database with its operate account; statements separated by ; run one by one and stop at the first error. The owner approves every call and sees the full SQL. What it may change is decided by that account's grants. Default timeout 30s, max 50s.",
+      "effect": "outward",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Database connection name (see infra_list). Optional if the project has only one database."
+          },
+          "sql": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Seconds, default 30"
+          }
+        },
+        "required": [
+          "sql"
+        ]
+      }
+    },
+    {
+      "name": "redis_info",
+      "title": "Redis 现场",
+      "description": "Redis state: INFO sections (default server, clients, memory, stats, replication, keyspace; key lines only for the first three), the slow log, latency events and a sample of connected clients.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Redis connection name (see infra_list). Optional if the project has only one Redis."
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "server",
+                "clients",
+                "memory",
+                "persistence",
+                "stats",
+                "replication",
+                "cpu",
+                "keyspace",
+                "errorstats"
+              ]
+            },
+            "maxItems": 9
+          },
+          "slowlog": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 50,
+            "description": "Slow log entries, default 10"
+          }
+        }
+      }
+    },
+    {
+      "name": "redis_scan",
+      "title": "找键",
+      "description": "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns up to 200 keys; if the walk did not finish it says so, narrow MATCH.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Redis connection name (see infra_list). Optional if the project has only one Redis."
+          },
+          "match": {
+            "type": "string",
+            "description": "Glob, e.g. session:*  Default *"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "string",
+              "list",
+              "set",
+              "zset",
+              "hash",
+              "stream"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Default 100"
+          }
+        }
+      }
+    },
+    {
+      "name": "redis_get",
+      "title": "看一个键",
+      "description": "Inspect one key: type, TTL, length, memory usage, and a bounded sample of its content (first 4KB of a string; first N fields / items / members / stream entries). Never fetches a big key whole.",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Redis connection name (see infra_list). Optional if the project has only one Redis."
+          },
+          "key": {
+            "type": "string"
+          },
+          "sample": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Items to sample from collections, default 20"
+          }
+        },
+        "required": [
+          "key"
+        ]
+      }
+    },
+    {
+      "name": "redis_command",
+      "title": "Redis 命令",
+      "description": "OPERATE: run one Redis command given as argv on an operate-mode connection, e.g. [\"DEL\",\"cache:user:42\"] or [\"EXPIRE\",\"k\",\"60\"]. The owner approves the call. FLUSHALL/FLUSHDB/SHUTDOWN/DEBUG/REPLICAOF/MODULE, CONFIG SET, ACL SETUSER, CLIENT KILL and blocking or subscribing commands are always refused.",
+      "effect": "outward",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "connection": {
+            "type": "string",
+            "description": "Redis connection name (see infra_list). Optional if the project has only one Redis."
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 1000
+          }
+        },
+        "required": [
+          "argv"
+        ]
+      }
+    }
+  ],
+  "on": [
+    {
+      "command": "prune",
+      "every": "6h"
+    }
+  ],
+  "commands": {
+    "infra.test": {
+      "timeout": 60
+    },
+    "infra_list": {
+      "timeout": 60
+    },
+    "server_info": {
+      "timeout": 60
+    },
+    "server_health": {
+      "timeout": 60
+    },
+    "server_ps": {
+      "timeout": 60
+    },
+    "server_ports": {
+      "timeout": 60
+    },
+    "server_ls": {
+      "timeout": 60
+    },
+    "server_read": {
+      "timeout": 60
+    },
+    "server_grep": {
+      "timeout": 60
+    },
+    "server_find": {
+      "timeout": 60
+    },
+    "server_journal": {
+      "timeout": 60
+    },
+    "docker_ps": {
+      "timeout": 60
+    },
+    "docker_logs": {
+      "timeout": 60
+    },
+    "docker_inspect": {
+      "timeout": 60
+    },
+    "docker_stats": {
+      "timeout": 60
+    },
+    "server_query": {
+      "timeout": 60
+    },
+    "server_exec": {
+      "timeout": 60
+    },
+    "db_tables": {
+      "timeout": 60
+    },
+    "db_schema": {
+      "timeout": 60
+    },
+    "db_query": {
+      "timeout": 60
+    },
+    "db_status": {
+      "timeout": 60
+    },
+    "db_execute": {
+      "timeout": 60
+    },
+    "redis_info": {
+      "timeout": 60
+    },
+    "redis_scan": {
+      "timeout": 60
+    },
+    "redis_get": {
+      "timeout": 60
+    },
+    "redis_command": {
+      "timeout": 60
+    }
   },
   "contributes": {
     "menu": [

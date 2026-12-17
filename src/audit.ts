@@ -41,7 +41,8 @@ const dayOf = (t: number) => {
 
 export class Audit {
   private readonly dir: string;
-  private seq = 0;
+  /** 每条命令可能是新进程、新的 Audit：序号从随机处起，同一毫秒的两次调用不撞号 */
+  private seq = Math.floor(Math.random() * 1000);
 
   constructor(dataDir: string) {
     this.dir = path.join(dataDir, "log");

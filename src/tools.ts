@@ -43,6 +43,17 @@ export function allTools(env: Env): ToolSpec[] {
   return [list, ...serverTools(env), ...dbTools(env), ...redisTools(env)];
 }
 
+/** 工具在清单里的样子（宿主不起进程就要知道有哪些工具）：构建时写进 deskmate-plugin.json 的 tools */
+export function manifestTools(): Omit<ToolSpec, "run">[] {
+  // 只取形状，不跑：造工具时不碰 env
+  return allTools(undefined as unknown as Env).map(({ run: _run, ...spec }) => spec);
+}
+
+export const toolNames = (): string[] => manifestTools().map((t) => t.name);
+
+/** 工具命令的超时（秒）：和宿主等工具结果的上限一样长；各工具自己的限时（远程 20～50 秒加连接 10 秒）都在这里面 */
+export const TOOL_TIMEOUT_S = 60;
+
 /** 对话开场带的一小段：有启用的连接才带 */
 export function contextFor(env: Env, o: Origin): { text: string; items: { id: string; title: string }[] } | undefined {
   const mine = visible(env, o).filter((c) => !c.disabled);
