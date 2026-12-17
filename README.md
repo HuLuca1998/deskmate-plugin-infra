@@ -8,7 +8,7 @@
 - **留痕**：每次调用记在插件页的「调用记录」里（参数、回给 AI 的结果、耗时、成没成），按天存、留 30 天。密码不出现在参数、结果和记录里。
 - **零依赖**：SSH 用系统的 `ssh`（读 `~/.ssh/config`、ssh-agent、`known_hosts`，连接复用）；MySQL 协议和 Redis RESP 自己写。
 
-需要 Deskmate 插件接口 2.3（`engines.deskmate: ^2.3`）：用到 `ctx.secrets`（存密码）、`ctx.resources`（按项目勾）、清单的 `alwaysAsk`。
+需要 Deskmate 插件接口 3.0（`engines.deskmate: ^3.0`）：插件没有常驻进程，是一组命令（`dist/main.js` 导出 `commands`），有调用时宿主才起进程，跑完留 30 秒就退。用到 `ctx.secrets`（存密码）、`ctx.resources`（按项目勾）、清单的 `tools`、`alwaysAsk`、`on`。
 
 ## 工具
 
@@ -50,25 +50,34 @@ ACL SETUSER deskmate-ro on >… ~* +@read -@dangerous -keys +info +slowlog|get +
 
 插件页的「测试连接」会查账号的权限，读账号能写、在 docker 组里、免密 sudo 都会标出来。
 
-## 页面和后台怎么说话
+## 命令
 
-页面用 `ctx.call("infra.<方法>", params)`。出错时后台回 `{ failed: 原因 }`，页面的 `call()` 再把它抛出来（写的时候宿主还会把处理函数抛的错吞成 `err.internal`；接口 2.3 起宿主会把原因带给页面，两样都认）。后台改了连接广播 `infra.changed`，有新调用广播 `infra.logged`（300ms 合一次）。
+每条命令都可能跑在一个新进程里：连接清单每次从 `ctx.data` 读，密码在 `ctx.secrets`，调用记录是 `dataDir/log/` 下按天的文件，进程里不留跨调用的东西。SSH 的连接复用交给 OpenSSH 自己的 ControlMaster（`ControlPersist=60`），MySQL、Redis 每次现开现关。
 
-| 方法（前缀 `infra.`） | 参数 | 返回 |
+- **工具**：25 个工具写在清单的 `tools` 里，被调时跑同名命令，回 MCP 结果（出错是 `isError`，不抛）。这一段和工具命令的超时（60 秒）由 `npm run build` 从 `src/tools.ts` 生成，不手改。
+- **`context`**：对话开场带入，本项目有启用的连接才带。
+- **资源清单**：改了连接的命令（`save` / `patch` / `remove`）当场 `ctx.resources.provide` 报一整张，宿主存着；打开插件页（`list`）时也顺手再报一次；`resources` 命令手动重报。
+- **`prune`**：清单触发器 `{ "command": "prune", "every": "6h" }`，记录只留 30 天；每次读写记录时也顺手清。
+
+### 页面调的
+
+页面用 `ctx.call("infra.<方法>", params)`。命令出错直接抛，宿主把那句话原样带给页面（`PluginApiError`，`message` 就是原因）。命令改了连接推 `infra.changed`，记了新调用推 `infra.logged`（`ctx.emit`，页面开着才收得到）。
+
+| 命令（前缀 `infra.`） | 参数 | 返回 |
 | --- | --- | --- |
 | `list` | — | `{ connections }`：每条带 `address`、`passwords`（存了哪几个，不回值） |
 | `sshHosts` | — | `{ hosts }`：`~/.ssh/config` 里的别名 |
 | `save` | `{ connection, passwords: { read?, op? } }` | `{ connection }`；密码空串或不给 = 不改，`null` = 清掉 |
 | `patch` | `{ id, mode?, disabled? }` | `{ connection }` |
 | `remove` | `{ id }` | 连同密码一起删 |
-| `test` | `{ id }`，或 `{ draft, passwords }`（没存的；空密码用已存的） | `{ ok, ms, facts, warnings, error? }` |
+| `test` | `{ id }`，或 `{ draft, passwords }`（没存的；空密码用已存的） | `{ ok, ms, facts, warnings, error? }`；超时 60 秒 |
 | `logDays` / `log` / `logDetail` / `logClear` | `{ day, conn?, failedOnly? }` 等 | 调用记录 |
 
 ## 开发与调试
 
 ```bash
 npm test                  # 单测（拼命令、注入、白名单、SQL 判定、接线）
-npm run build             # 编到 dist/（产物提交进仓库，Deskmate 直接装）
+npm run build             # 编到 dist/（产物提交进仓库，Deskmate 直接装），并从源码重写清单的 tools
 npm run fixture           # 起本机靶场：MySQL 8、Redis 7、Alpine / Debian 两个容器（只用本机已有的镜像）
 npm run it                # 对着靶场跑全部工具
 npm run mutate            # 变异验证（加 -- --it 把靶场测试也算上）
@@ -77,6 +86,6 @@ node scripts/call.mjs fixture/connections.json db_status '{"connection":"db"}'  
 node scripts/call.mjs fixture/connections.json server_health '{"connection":"box"}' --docker   # 服务器工具经 docker exec 跑
 ```
 
-在 Deskmate 仓库里：`make plugin-check P=<本仓库>` 无头开一遍插件页并量后台闲着的开销。
+在 Deskmate 仓库里：`make plugin-check P=<本仓库>` 无头开一遍插件页，并看没人用时插件进程有没有退。
 
 靶场里没有 sshd：服务器工具的脚本经 `docker exec` 跑，和 ssh 发过去的是同一条命令；真 ssh（连接复用、`ssh -W` 隧道）没在靶场里测。
