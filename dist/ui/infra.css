@@ -197,7 +197,8 @@ select.compact {
 
 .main {
   overflow-y: auto;
-  padding: 14px 14px 28px;
+  /* 底下让开客户端右下角的悬浮栏（宿主给的 --deskmate-corner-inset，别处是 0） */
+  padding: 14px 14px calc(28px + var(--deskmate-corner-inset, 0px));
   min-width: 0;
 }
 
@@ -911,7 +912,7 @@ select.compact {
   user-select: text;
 }
 
-/* 提示放在顶栏下面居中：放右下角会盖住编辑框底部的「取消 / 保存」 */
+/* 提示放在顶栏下面居中：右下角在客户端里压着外壳的悬浮栏 */
 .toast-region {
   top: 58px;
   bottom: auto;
@@ -924,4 +925,9 @@ select.compact {
 @keyframes toast-in-top {
   from { opacity: 0; transform: translateY(-6px); }
   to { opacity: 1; transform: none; }
+}
+
+/* 调用记录详情在右栏 / 盖在列表上时，底下也让开悬浮栏 */
+.detail .editor-body {
+  padding-bottom: calc(14px + var(--deskmate-corner-inset, 0px));
 }
