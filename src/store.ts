@@ -7,6 +7,19 @@ import { type Conn, InputError, type Kind, type Mode, type Tls } from "./types.t
 
 export interface DataApi {
   write(key: string, value: unknown): Promise<void>;
+  /** 现读整份：改之前重读，别拿自己开头读的那份旧清单去盖别人刚写的 */
+  get?(): Promise<Record<string, unknown>>;
+}
+
+/**
+ * 每条命令各建一个 ConnStore、各读一份清单再整张写回：两条改连接的命令同时跑，后写的就把先写的盖掉
+ *（一条连接无报错地没了，它的密码成了孤儿）。同一个进程里的改动排成一队，轮到时先重读。
+ */
+let queue: Promise<unknown> = Promise.resolve();
+function inTurn<T>(run: () => Promise<T>): Promise<T> {
+  const next = queue.then(run, run);
+  queue = next.catch(() => {});
+  return next;
 }
 export interface SecretsApi {
   get(key: string): Promise<string | null>;
@@ -169,7 +182,32 @@ export class ConnStore {
    * 新建或修改。passwords：给了字符串就存，给 null 就删，不给不动。
    * 「经过的服务器」必须是已有的服务器连接，且不能是自己。
    */
-  async save(raw: unknown, passwords: { read?: string | null; op?: string | null } = {}): Promise<Conn> {
+  save(raw: unknown, passwords: { read?: string | null; op?: string | null } = {}): Promise<Conn> {
+    return inTurn(async () => {
+      await this.reload();
+      return this.saveNow(raw, passwords);
+    });
+  }
+
+  patch(id: string, patch: { mode?: Mode; disabled?: boolean }): Promise<Conn> {
+    return inTurn(async () => {
+      await this.reload();
+      return this.patchNow(id, patch);
+    });
+  }
+
+  remove(id: string): Promise<void> {
+    return inTurn(async () => {
+      await this.reload();
+      return this.removeNow(id);
+    });
+  }
+
+  private async reload() {
+    if (this.data.get) this.load(await this.data.get());
+  }
+
+  private async saveNow(raw: unknown, passwords: { read?: string | null; op?: string | null } = {}): Promise<Conn> {
     const r = rec(raw);
     const id = typeof r?.id === "string" && r.id ? r.id : undefined;
     const before = id ? this.get(id) : undefined;
@@ -198,7 +236,7 @@ export class ConnStore {
     return c;
   }
 
-  async patch(id: string, patch: { mode?: Mode; disabled?: boolean }): Promise<Conn> {
+  private async patchNow(id: string, patch: { mode?: Mode; disabled?: boolean }): Promise<Conn> {
     const c = this.get(id);
     if (!c) throw new InputError("这个连接已经不在了");
     const next = {
@@ -213,7 +251,7 @@ export class ConnStore {
   }
 
   /** 删连接连同密码；有数据库、Redis 经过它的，一并拒绝 */
-  async remove(id: string): Promise<void> {
+  private async removeNow(id: string): Promise<void> {
     const c = this.get(id);
     if (!c) return;
     const users = this.conns.filter((x) => x.kind !== "server" && x.via === id);

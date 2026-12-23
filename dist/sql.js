@@ -21,7 +21,20 @@ const skipBlock = (s, i)=>{
     const j = s.indexOf("*/", i + 2);
     return j < 0 ? s.length : j + 2;
 };
-const dashComment = (s, i)=>s.startsWith("--", i) && (i + 2 >= s.length || " \t\r\n".includes(s[i + 2]));
+const dashComment = (s, i)=>s.startsWith("--", i) && (i + 2 >= s.length || s.codePointAt(i + 2) <= 0x20);
+export function hasExecutableComment(s) {
+    for(let i = 0; i < s.length;){
+        const c = s[i];
+        if (c === "'" || c === '"' || c === "`") i = scanQuoted(s, i);
+        else if (c === "-" && dashComment(s, i)) i = skipLine(s, i);
+        else if (c === "#") i = skipLine(s, i);
+        else if (s.startsWith("/*", i)) {
+            if (s.startsWith("/*!", i) || /^\/\*M!/i.test(s.slice(i, i + 4))) return true;
+            i = skipBlock(s, i);
+        } else i++;
+    }
+    return false;
+}
 function parseDelimiter(s) {
     const m = /^delimiter[ \t]+([^\r\n]+)/i.exec(s);
     const d = m?.[1]?.trim();
@@ -135,6 +148,7 @@ const WRITE_WORDS = [
     "grant"
 ];
 export function readOnlyProblem(stmt) {
+    if (hasExecutableComment(stmt)) return "executable comments (/*! ... */) are not allowed in read-only queries: the server runs what is inside them";
     const head = firstWord(stmt);
     const bare = stripLiterals(stmt).toLowerCase();
     if (head === "with") {

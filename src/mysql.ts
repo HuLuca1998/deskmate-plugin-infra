@@ -221,7 +221,12 @@ const sha = (alg: string, ...parts: Buffer[]) => {
 const xor = (a: Buffer, b: Buffer) => Buffer.from(a.map((v, i) => v ^ (b[i % b.length] ?? 0)));
 
 /** 按认证插件算第一份回答 */
-export function scramble(plugin: string, password: string, nonce: Buffer, secure: boolean): Buffer {
+/**
+ * secure：连接加密了。verified：服务器的证书还验过了（系统信任的 CA 签的、名字对得上）。
+ * 加密但没验证书时对面可能是中间人：它只要回一个「换成 mysql_clear_password」的包，密码就明文交过去了，
+ * 所以明文密码只在验过证书时给（mysql 命令行同样要显式开 --enable-cleartext-plugin 才肯）。
+ */
+export function scramble(plugin: string, password: string, nonce: Buffer, secure: boolean, verified = false): Buffer {
   if (!password) return Buffer.alloc(0);
   const pw = Buffer.from(password, "utf8");
   if (plugin === "mysql_native_password") {
@@ -234,6 +239,10 @@ export function scramble(plugin: string, password: string, nonce: Buffer, secure
   }
   if (plugin === "mysql_clear_password") {
     if (!secure) throw new Error("mysql_clear_password needs TLS; set the connection to encrypt");
+    if (!verified)
+      throw new Error(
+        "the server asked for the password in clear text (mysql_clear_password), but its TLS certificate could not be verified, so it was not sent. Use a certificate from a trusted CA, or an account with a normal password plugin.",
+      );
     return Buffer.concat([pw, Buffer.from([0])]);
   }
   throw new Error(`unsupported MySQL auth plugin: ${plugin}`);
@@ -420,6 +429,7 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
   const serverTls = (caps & CAP.SSL) !== 0;
   if (o.tls === "require" && !serverTls) throw new Error("the server does not support TLS, but the connection requires it");
   let secure = false;
+  let verified = false;
   if (o.tls !== "off" && serverTls) {
     flags |= CAP.SSL;
     const req = Buffer.alloc(32);
@@ -438,9 +448,10 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
     io.attach(sock);
     io.seq = seq;
     secure = true;
+    verified = sock.authorized;
   }
 
-  const auth = scramble(plugin, o.password, nonce, secure);
+  const auth = scramble(plugin, o.password, nonce, secure, verified);
   const head = Buffer.alloc(32);
   head.writeUInt32LE(flags >>> 0, 0);
   head.writeUInt32LE(MAX_PACKET, 4);
@@ -470,7 +481,7 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
       plugin = s.nul().toString();
       const data = s.rest();
       nonce = data[data.length - 1] === 0 ? data.subarray(0, -1) : data;
-      io.write(scramble(plugin, o.password, nonce, secure));
+      io.write(scramble(plugin, o.password, nonce, secure, verified));
       continue;
     }
     if (h === 0x01 && plugin === "caching_sha2_password") {

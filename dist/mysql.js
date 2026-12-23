@@ -204,7 +204,7 @@ const sha = (alg, ...parts)=>{
     return h.digest();
 };
 const xor = (a, b)=>Buffer.from(a.map((v, i)=>v ^ (b[i % b.length] ?? 0)));
-export function scramble(plugin, password, nonce, secure) {
+export function scramble(plugin, password, nonce, secure, verified = false) {
     if (!password) return Buffer.alloc(0);
     const pw = Buffer.from(password, "utf8");
     if (plugin === "mysql_native_password") {
@@ -217,6 +217,7 @@ export function scramble(plugin, password, nonce, secure) {
     }
     if (plugin === "mysql_clear_password") {
         if (!secure) throw new Error("mysql_clear_password needs TLS; set the connection to encrypt");
+        if (!verified) throw new Error("the server asked for the password in clear text (mysql_clear_password), but its TLS certificate could not be verified, so it was not sent. Use a certificate from a trusted CA, or an account with a normal password plugin.");
         return Buffer.concat([
             pw,
             Buffer.from([
@@ -397,6 +398,7 @@ async function handshake(io, o) {
     const serverTls = (caps & CAP.SSL) !== 0;
     if (o.tls === "require" && !serverTls) throw new Error("the server does not support TLS, but the connection requires it");
     let secure = false;
+    let verified = false;
     if (o.tls !== "off" && serverTls) {
         flags |= CAP.SSL;
         const req = Buffer.alloc(32);
@@ -420,8 +422,9 @@ async function handshake(io, o) {
         io.attach(sock);
         io.seq = seq;
         secure = true;
+        verified = sock.authorized;
     }
-    const auth = scramble(plugin, o.password, nonce, secure);
+    const auth = scramble(plugin, o.password, nonce, secure, verified);
     const head = Buffer.alloc(32);
     head.writeUInt32LE(flags >>> 0, 0);
     head.writeUInt32LE(MAX_PACKET, 4);
@@ -456,7 +459,7 @@ async function handshake(io, o) {
             plugin = s.nul().toString();
             const data = s.rest();
             nonce = data[data.length - 1] === 0 ? data.subarray(0, -1) : data;
-            io.write(scramble(plugin, o.password, nonce, secure));
+            io.write(scramble(plugin, o.password, nonce, secure, verified));
             continue;
         }
         if (h === 0x01 && plugin === "caching_sha2_password") {

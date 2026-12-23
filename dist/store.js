@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
 import { InputError } from "./types.js";
+let queue = Promise.resolve();
+function inTurn(run) {
+    const next = queue.then(run, run);
+    queue = next.catch(()=>{});
+    return next;
+}
 export const secretKey = (id, role)=>`pw.${id}.${role}`;
 const NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const ID = /^c[0-9a-f]{12}$/;
@@ -163,7 +169,28 @@ export class ConnStore {
     async persist() {
         await this.data.write("connections", this.conns);
     }
-    async save(raw, passwords = {}) {
+    save(raw, passwords = {}) {
+        return inTurn(async ()=>{
+            await this.reload();
+            return this.saveNow(raw, passwords);
+        });
+    }
+    patch(id, patch) {
+        return inTurn(async ()=>{
+            await this.reload();
+            return this.patchNow(id, patch);
+        });
+    }
+    remove(id) {
+        return inTurn(async ()=>{
+            await this.reload();
+            return this.removeNow(id);
+        });
+    }
+    async reload() {
+        if (this.data.get) this.load(await this.data.get());
+    }
+    async saveNow(raw, passwords = {}) {
         const r = rec(raw);
         const id = typeof r?.id === "string" && r.id ? r.id : undefined;
         const before = id ? this.get(id) : undefined;
@@ -197,7 +224,7 @@ export class ConnStore {
         await this.persist();
         return c;
     }
-    async patch(id, patch) {
+    async patchNow(id, patch) {
         const c = this.get(id);
         if (!c) throw new InputError("这个连接已经不在了");
         const next = {
@@ -214,7 +241,7 @@ export class ConnStore {
         await this.persist();
         return next;
     }
-    async remove(id) {
+    async removeNow(id) {
         const c = this.get(id);
         if (!c) return;
         const users = this.conns.filter((x)=>x.kind !== "server" && x.via === id);

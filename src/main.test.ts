@@ -108,3 +108,14 @@ test("开场带入：请求里的 resources 有启用的连接才带；prune 清
   await h.run("prune");
   assert.equal(fs.existsSync(old), false);
 });
+
+test("两条改连接的命令同时跑：都落得下，后写的不把先写的整张清单盖掉", async () => {
+  const h = fakeHost();
+  await Promise.all([
+    h.run("infra.save", { connection: { kind: "server", name: "web", host: "10.0.0.5", user: "deploy" } }),
+    h.run("infra.save", { connection: { kind: "server", name: "db", host: "10.0.0.6", user: "deploy" } }),
+    h.run("infra.save", { connection: { kind: "server", name: "cache", host: "10.0.0.7", user: "deploy" } }),
+  ]);
+  const names = (h.data.connections as { name: string }[]).map((c) => c.name).sort();
+  assert.deepEqual(names, ["cache", "db", "web"]);
+});

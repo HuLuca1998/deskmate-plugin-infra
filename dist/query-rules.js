@@ -5,7 +5,7 @@ function deny(list, why = "not allowed in read-only mode") {
         for (const a of args){
             const f = flag(a);
             if (!f) continue;
-            const cluster = f.startsWith("--") ? "" : /^-([A-Za-z]+)/.exec(a)?.[1] ?? "";
+            const cluster = f.startsWith("--") ? "" : /^-([A-Za-z0-9#:]+)/.exec(a)?.[1] ?? "";
             for (const d of list){
                 const name = d.endsWith("*") ? d.slice(0, -1) : d;
                 const long = name.startsWith("--");
@@ -160,7 +160,13 @@ function docker(args) {
     let own = 0;
     if (rule !== true) {
         let i = 0;
-        if (sub === "compose") while(i < rest.length && rest[i].startsWith("-"))i += COMPOSE_VALUED.has(flag(rest[i])) && !rest[i].includes("=") ? 2 : 1;
+        if (sub === "compose") while(i < rest.length && rest[i].startsWith("-")){
+            const g = rest[i];
+            if (!COMPOSE_VALUED.has(flag(g)) && g !== "--compatibility") return `docker compose: ${flag(g)} is not allowed before the subcommand; allowed: ${[
+                ...COMPOSE_VALUED
+            ].join(" ")}`;
+            i += COMPOSE_VALUED.has(flag(g)) && !g.includes("=") ? 2 : 1;
+        }
         const s2 = rest[i];
         if (!s2 || !rule.includes(s2)) return `docker ${sub} allows only: ${rule.join(", ")}`;
         action = s2;
@@ -187,58 +193,80 @@ function docker(args) {
     if (action === "stats" && !out.includes("--no-stream")) out.push("--no-stream");
     return out;
 }
+const CURL_FLAGS = "sSfLIikv46gN";
+const CURL_PLAIN = new Set([
+    "--silent",
+    "--show-error",
+    "--fail",
+    "--fail-with-body",
+    "--location",
+    "--head",
+    "--include",
+    "--insecure",
+    "--verbose",
+    "--ipv4",
+    "--ipv6",
+    "--compressed",
+    "--http1.1",
+    "--http2",
+    "--no-buffer",
+    "--globoff"
+]);
+const CURL_VALUED = new Set([
+    "-H",
+    "--header",
+    "-A",
+    "--user-agent",
+    "-e",
+    "--referer",
+    "-m",
+    "--max-time",
+    "--connect-timeout",
+    "--max-redirs",
+    "--resolve",
+    "--cacert",
+    "-r",
+    "--range",
+    "-u",
+    "--user",
+    "-X",
+    "--request",
+    "--retry",
+    "--url"
+]);
 function curl(args) {
-    const bad = deny([
-        "-d",
-        "--data*",
-        "-F",
-        "--form*",
-        "-T",
-        "--upload-file",
-        "-o",
-        "-O",
-        "--output*",
-        "--remote-name*",
-        "-K",
-        "--config",
-        "-c",
-        "--cookie-jar",
-        "-D",
-        "--dump-header",
-        "--trace*",
-        "--stderr",
-        "--libcurl",
-        "--json",
-        "--create-dirs",
-        "-x",
-        "--proxy",
-        "--unix-socket",
-        "--abstract-unix-socket",
-        "-Z",
-        "--parallel*",
-        "--proto*",
-        "--next",
-        "--etag-save",
-        "--hsts",
-        "--alt-svc",
-        "--engine",
-        "--expand-*",
-        "--output-dir"
-    ])(args);
-    if (typeof bad === "string") return bad;
-    if (args.includes("-:")) return "-: is not allowed in read-only mode";
+    let urls = 0;
     for(let i = 0; i < args.length; i++){
-        const f = flag(args[i]);
-        const attached = /^-X(.+)$/.exec(args[i])?.[1];
-        if (attached !== undefined) {
-            if (!/^(GET|HEAD)$/i.test(attached)) return "only GET and HEAD requests are allowed";
+        const a = args[i];
+        if (!a.startsWith("-")) {
+            if (!/^https?:\/\//i.test(a)) return "only http:// and https:// URLs are allowed (write the scheme)";
+            urls++;
             continue;
         }
-        if (f === "-X" || f.length >= 4 && "--request".startsWith(f)) {
-            const m = (args[i].includes("=") ? args[i].split("=")[1] : args[i + 1]) ?? "";
-            if (!/^(GET|HEAD)$/i.test(m)) return "only GET and HEAD requests are allowed";
+        const eq = a.startsWith("--") ? a.indexOf("=") : -1;
+        const name = eq > 0 ? a.slice(0, eq) : a;
+        if (CURL_PLAIN.has(a)) continue;
+        if (CURL_VALUED.has(name)) {
+            const value = eq > 0 ? a.slice(eq + 1) : args[++i];
+            if (value === undefined) return `${name} needs a value`;
+            if ((name === "-X" || name === "--request") && !/^(GET|HEAD)$/i.test(value)) return "only GET and HEAD requests are allowed";
+            if (name === "--url") {
+                if (!/^https?:\/\//i.test(value)) return "only http:// and https:// URLs are allowed (write the scheme)";
+                urls++;
+            }
+            if ((name === "-H" || name === "--header") && value.startsWith("@")) return "-H @file is not allowed";
+            continue;
         }
+        if (/^-[A-Za-z0-9]+$/.test(a) && [
+            ...a.slice(1)
+        ].every((c)=>CURL_FLAGS.includes(c))) continue;
+        return `${name} is not on the read-only list for curl. Allowed: -${CURL_FLAGS.split("").join(" -")} ${[
+            ...CURL_PLAIN
+        ].join(" ")} and, each as its own argument followed by a value, ${[
+            ...CURL_VALUED
+        ].join(" ")}`;
     }
+    if (urls === 0) return "give a URL";
     return [
         "--max-time",
         "15",
@@ -295,30 +323,88 @@ function ping(args) {
         ...args
     ];
 }
+const OPENSSL = {
+    s_client: {
+        plain: new Set([
+            "-showcerts",
+            "-tls1",
+            "-tls1_1",
+            "-tls1_2",
+            "-tls1_3",
+            "-brief",
+            "-status",
+            "-quiet",
+            "-4",
+            "-6",
+            "-verify_return_error",
+            "-prexit",
+            "-state",
+            "-tlsextdebug",
+            "-no_ticket",
+            "-msg"
+        ]),
+        valued: new Set([
+            "-connect",
+            "-servername",
+            "-alpn",
+            "-CAfile",
+            "-CApath",
+            "-starttls",
+            "-verify",
+            "-verify_hostname",
+            "-name"
+        ])
+    },
+    x509: {
+        plain: new Set([
+            "-noout",
+            "-text",
+            "-dates",
+            "-startdate",
+            "-enddate",
+            "-subject",
+            "-issuer",
+            "-serial",
+            "-fingerprint",
+            "-sha1",
+            "-sha256",
+            "-purpose",
+            "-email",
+            "-ocsp_uri",
+            "-pubkey",
+            "-modulus",
+            "-alias",
+            "-subject_hash",
+            "-issuer_hash"
+        ]),
+        valued: new Set([
+            "-in",
+            "-inform",
+            "-checkend",
+            "-certopt",
+            "-nameopt",
+            "-ext"
+        ])
+    }
+};
 function openssl(args) {
     const sub = args[0];
-    if (sub === "s_client") {
-        const bad = deny([
-            "-sess_out",
-            "-keylogfile",
-            "-msgfile",
-            "-writerand",
-            "-out"
-        ])(args);
-        return typeof bad === "string" ? bad : args;
+    const rule = sub ? OPENSSL[sub] : undefined;
+    if (!sub || !rule) return "allowed: openssl s_client, openssl x509 -noout";
+    if (sub === "x509" && !args.includes("-noout")) return "openssl x509 needs -noout";
+    for(let i = 1; i < args.length; i++){
+        const a = args[i];
+        if (rule.plain.has(a)) continue;
+        if (rule.valued.has(a)) {
+            if (args[++i] === undefined) return `${a} needs a value`;
+            continue;
+        }
+        return `${a} is not on the read-only list for openssl ${sub}. Allowed: ${[
+            ...rule.plain,
+            ...rule.valued
+        ].join(" ")}`;
     }
-    if (sub === "x509") {
-        if (!args.includes("-noout")) return "openssl x509 needs -noout";
-        const bad = deny([
-            "-out",
-            "-signkey",
-            "-req",
-            "-CA",
-            "-CAkey"
-        ])(args);
-        return typeof bad === "string" ? bad : args;
-    }
-    return "allowed: openssl s_client, openssl x509 -noout";
+    return args;
 }
 function crontab(args) {
     const rest = [

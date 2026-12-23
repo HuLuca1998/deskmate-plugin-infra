@@ -30,9 +30,27 @@ const skipBlock = (s: string, i: number) => {
   return j < 0 ? s.length : j + 2;
 };
 
-/** `--` 后面跟空白或行尾才是注释，`a--b` 里是两个减号 */
+/**
+ * `--` 后面跟空白或行尾才是注释，`a--b` 里是两个减号。MySQL 把控制字符（\v、\f、\x01……）也算空白：
+ * 这里判得比它窄，两边看到的就不是同一条语句（它当注释丢掉的那段，这里当成语句的一部分去判）
+ */
 const dashComment = (s: string, i: number) =>
-  s.startsWith("--", i) && (i + 2 >= s.length || " \t\r\n".includes(s[i + 2] as string));
+  s.startsWith("--", i) && (i + 2 >= s.length || (s.codePointAt(i + 2) as number) <= 0x20);
+
+// 引号和普通注释之外有没有「斜杠星号感叹号」开头的版本化注释（MariaDB 还有带 M 的）：服务器会执行里面的内容，判只读时却会被当注释丢掉
+export function hasExecutableComment(s: string): boolean {
+  for (let i = 0; i < s.length; ) {
+    const c = s[i] as string;
+    if (c === "'" || c === '"' || c === "`") i = scanQuoted(s, i);
+    else if (c === "-" && dashComment(s, i)) i = skipLine(s, i);
+    else if (c === "#") i = skipLine(s, i);
+    else if (s.startsWith("/*", i)) {
+      if (s.startsWith("/*!", i) || /^\/\*M!/i.test(s.slice(i, i + 4))) return true;
+      i = skipBlock(s, i);
+    } else i++;
+  }
+  return false;
+}
 
 function parseDelimiter(s: string): { delim: string; skip: number } | undefined {
   const m = /^delimiter[ \t]+([^\r\n]+)/i.exec(s);
@@ -138,6 +156,8 @@ const WRITE_WORDS = ["insert", "update", "delete", "replace", "merge", "create",
  * 另外拦：INTO OUTFILE / DUMPFILE / @变量（写服务器文件或会话状态）、FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE（锁生产的行）。
  */
 export function readOnlyProblem(stmt: string): string | undefined {
+  if (hasExecutableComment(stmt))
+    return "executable comments (/*! ... */) are not allowed in read-only queries: the server runs what is inside them";
   const head = firstWord(stmt);
   const bare = stripLiterals(stmt).toLowerCase();
   if (head === "with") {
