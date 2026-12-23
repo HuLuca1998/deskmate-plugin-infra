@@ -130,6 +130,12 @@ export const int = (v: unknown, def: number, min: number, max: number): number =
 export const optStr = (v: unknown, max = 1000): string | undefined =>
   typeof v === "string" && v.trim() ? v.slice(0, max) : undefined;
 
+/** 要当路径用的参数：以 - 开头的会被 find / ls / grep 当成选项或表达式（find -delete），前面补 ./ */
+export const reqPath = (v: unknown, label: string, max = 1024): string => {
+  const p = reqStr(v, label, max);
+  return p.startsWith("-") ? `./${p}` : p;
+};
+
 export const reqStr = (v: unknown, label: string, max = 4096): string => {
   if (typeof v !== "string" || !v.trim()) throw new InputError(`"${label}" is required`);
   if (v.length > max) throw new InputError(`"${label}" is too long (max ${max})`);

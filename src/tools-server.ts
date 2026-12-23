@@ -2,7 +2,7 @@
  * 服务器的工具（adr-032 §5.1、§5.4）：读的十四个只拼固定脚本，用户给的值一律过 shellQuote；
  * server_exec 在可操作的连接上跑任意命令，每次问主人（清单的 alwaysAsk）。
  */
-import { type Env, int, needOperate, OUT, optStr, pick, reqStr, sshTarget, type ToolSpec, tool } from "./kit.ts";
+import { type Env, int, needOperate, OUT, optStr, pick, reqPath, reqStr, sshTarget, type ToolSpec, tool } from "./kit.ts";
 import { checkQuery, QUERY_PROGRAMS } from "./query-rules.ts";
 import { joinArgv, shellQuote as q, wrapRemote } from "./shell.ts";
 import { explainSsh } from "./ssh.ts";
@@ -174,7 +174,7 @@ echo; echo "## tcp states"; ss -tanH 2>/dev/null | awk '{c[$1]++} END{for(s in c
         limit: { type: "integer", minimum: 1, maximum: 1000, description: "Default 200" },
       },
       (a) => {
-        const path = reqStr(a.path, "path", 1024);
+        const path = reqPath(a.path, "path");
         const d = int(a.depth, 1, 1, 3);
         const n = int(a.limit, 200, 1, 1000);
         const sort = a.sort === "mtime" ? "sort -t '\t' -k3,3r" : a.sort === "size" ? "sort -t '\t' -k2,2nr" : "sort -t '\t' -k5,5";
@@ -198,7 +198,7 @@ echo "mode\tbytes\tmtime\towner\tpath\tlink"
         tail: { type: "integer", minimum: 1, maximum: 5000, description: "Read the last N lines instead (best for logs)" },
       },
       (a) => {
-        const path = reqStr(a.path, "path", 1024);
+        const path = reqPath(a.path, "path");
         const p = q(path);
         const gz = /\.gz$/i.test(path);
         const cat = gz ? `zcat -- ${p}` : `cat -- ${p}`;
@@ -241,7 +241,7 @@ ${read}`,
       },
       (a) => {
         const pattern = reqStr(a.pattern, "pattern", 1000);
-        const path = reqStr(a.path, "path", 1024);
+        const path = reqPath(a.path, "path");
         const inc = optStr(a.include, 200);
         const ctx = int(a.context, 0, 0, 5);
         const m = int(a.max_matches, 100, 1, 500);
@@ -276,7 +276,7 @@ fi`,
         limit: { type: "integer", minimum: 1, maximum: 500, description: "Default 100" },
       },
       (a) => {
-        const path = reqStr(a.path, "path", 1024);
+        const path = reqPath(a.path, "path");
         const parts = [`find ${q(path)} -maxdepth ${int(a.max_depth, 5, 1, 10)}`];
         const name = optStr(a.name, 200);
         if (name) parts.push(`-name ${q(name)}`);

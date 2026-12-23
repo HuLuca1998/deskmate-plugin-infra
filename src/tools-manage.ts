@@ -1,7 +1,7 @@
 /**
  * 给 agent 管连接的工具（product.md 第 151 条）：替主人添加、修改、删除、测试服务器 / MySQL / Redis 连接。
  * 走和插件页同一套存储和校验（store.ts 的 readConn / save / remove，probe.ts），边界照第 148 条：
- * - 这几个都不在 freeTools，每次问主人；删除在 alwaysAsk，永远每次问；
+ * - 这几个都不在 freeTools，每次问主人；修改和删除在 alwaysAsk，永远每次问（改了地址，存着的密码会交到别处去）；
  * - agent 加的连接一律只读，「可操作」谁也不能经工具打开或改动，只由主人在插件页里开；
  * - 密码只进 ctx.secrets，结果、错误、调用记录里都不出现（记录里的参数由 kit.ts 打码）；
  * - 改、删、测只认本项目勾了的连接；新加的还没给任何项目勾，结果里说清楚要主人去勾。
@@ -207,9 +207,26 @@ export function manageTools(env: Env): ToolSpec[] {
         if (via) next.via = via;
         else delete next.via;
       }
+      // 密码是存给原来那个地址和账号的：agent 把连接改指别处时，没重新给的那份密码不跟着走，清掉等主人重填
+      const moved = (["host", "port", "via", "tls", "user", "opUser"] as const).filter(
+        (k) => (next as Record<string, unknown>)[k] !== (before as Record<string, unknown>)[k],
+      );
+      const cleared: string[] = [];
+      if (before.kind !== "server" && moved.length > 0) {
+        const opOnly = moved.every((k) => k === "opUser");
+        for (const role of ["read", "op"] as const) {
+          if (passwords[role] !== undefined) continue;
+          if (role === "read" && opOnly) continue;
+          passwords[role] = null;
+          cleared.push(role === "read" ? "password" : "op_password");
+        }
+      }
       const c = await env.store.save(next, passwords);
       await changed();
-      return { conn: c, text: `Updated "${c.name}".\n${await describe(env, o, c)}`, summary: `update ${c.name}` };
+      const note = cleared.length
+        ? `\nBecause ${moved.join(", ")} changed, the stored ${cleared.join(" and ")} was removed; the owner (or you, with their say) must give it again.`
+        : "";
+      return { conn: c, text: `Updated "${c.name}".${note}\n${await describe(env, o, c)}`, summary: `update ${c.name}` };
     },
   );
 

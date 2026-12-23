@@ -213,7 +213,16 @@ const BLOCKED = new Set([
     "RESET",
     "HELLO",
     "AUTH",
-    "SELECT"
+    "SELECT",
+    "EVAL",
+    "EVAL_RO",
+    "EVALSHA",
+    "EVALSHA_RO",
+    "FCALL",
+    "FCALL_RO",
+    "SWAPDB",
+    "MIGRATE",
+    "KEYS"
 ]);
 const BLOCKED_SUB = {
     CONFIG: [
@@ -241,12 +250,15 @@ const BLOCKED_SUB = {
         "NO-EVICT"
     ],
     SCRIPT: [
-        "FLUSH"
+        "FLUSH",
+        "LOAD",
+        "KILL"
     ],
     FUNCTION: [
         "FLUSH",
         "DELETE",
-        "RESTORE"
+        "RESTORE",
+        "LOAD"
     ]
 };
 export function blockedCommand(argv) {

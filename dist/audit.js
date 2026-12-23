@@ -14,8 +14,13 @@ export class Audit {
     constructor(dataDir){
         this.dir = path.join(dataDir, "log");
         fs.mkdirSync(this.dir, {
-            recursive: true
+            recursive: true,
+            mode: 0o700
         });
+        try {
+            fs.chmodSync(this.dir, 0o700);
+            for (const f of fs.readdirSync(this.dir))if (f.endsWith(".jsonl")) fs.chmodSync(path.join(this.dir, f), 0o600);
+        } catch  {}
         this.prune();
     }
     newId(at) {
@@ -28,7 +33,9 @@ export class Audit {
             output: e.output.length > KEEP_OUTPUT ? `${e.output.slice(0, KEEP_OUTPUT)}\n…（记录里只留前 16KB）` : e.output
         };
         try {
-            fs.appendFileSync(path.join(this.dir, `${dayOf(e.at)}.jsonl`), `${JSON.stringify(line)}\n`);
+            fs.appendFileSync(path.join(this.dir, `${dayOf(e.at)}.jsonl`), `${JSON.stringify(line)}\n`, {
+                mode: 0o600
+            });
         } catch  {}
     }
     days() {

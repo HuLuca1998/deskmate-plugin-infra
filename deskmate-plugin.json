@@ -38,6 +38,7 @@
     "alwaysAsk": [
       "server_exec",
       "db_execute",
+      "infra_update",
       "infra_remove"
     ]
   },

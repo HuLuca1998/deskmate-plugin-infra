@@ -85,6 +85,10 @@ export const int = (v, def, min, max)=>{
     return Math.min(max, Math.max(min, Math.floor(n)));
 };
 export const optStr = (v, max = 1000)=>typeof v === "string" && v.trim() ? v.slice(0, max) : undefined;
+export const reqPath = (v, label, max = 1024)=>{
+    const p = reqStr(v, label, max);
+    return p.startsWith("-") ? `./${p}` : p;
+};
 export const reqStr = (v, label, max = 4096)=>{
     if (typeof v !== "string" || !v.trim()) throw new InputError(`"${label}" is required`);
     if (v.length > max) throw new InputError(`"${label}" is too long (max ${max})`);

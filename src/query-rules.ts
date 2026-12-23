@@ -11,30 +11,65 @@ const OK: Check = (a) => a;
 /** 参数名（去掉 `=值`） */
 const flag = (a: string) => (a.startsWith("-") ? (a.split("=")[0] as string) : "");
 
-/** 出现了这些参数就拒绝；以 * 结尾的按前缀比 */
+/**
+ * 出现了这些参数就拒绝；以 * 结尾的按前缀比。宁可错拒不可漏放：
+ * - 短参数（-o）：连写（-fn）和值粘在后面（-o/tmp/x、-d@file）都算，所以看开头那一串字母里有没有它；
+ * - 长参数（--output）：getopt 认唯一前缀的缩写（--outp），所以写了 4 个字符以上、是它前缀的也算。
+ */
 function deny(list: string[], why = "not allowed in read-only mode"): Check {
   return (args) => {
     for (const a of args) {
       const f = flag(a);
       if (!f) continue;
+      const cluster = f.startsWith("--") ? "" : (/^-([A-Za-z]+)/.exec(a)?.[1] ?? "");
       for (const d of list) {
-        const hit = d.endsWith("*") ? f.startsWith(d.slice(0, -1)) : f === d;
-        // 短参数连写（-fn）：逐个字母看
-        const short = d.length === 2 && d[0] === "-" && /^-[A-Za-z]+$/.test(f) && f.slice(1).includes(d[1] as string);
-        if (hit || short) return `${d} is ${why}`;
+        const name = d.endsWith("*") ? d.slice(0, -1) : d;
+        const long = name.startsWith("--");
+        const hit = d.endsWith("*") ? f.startsWith(name) : f === d;
+        const abbreviated = long && f.startsWith("--") && f.length >= 4 && name.startsWith(f);
+        const short = !long && d.length === 2 && cluster.includes(d[1] as string);
+        if (hit || abbreviated || short) return `${d} is ${why}`;
       }
     }
     return args;
   };
 }
 
-/** 第一个不是参数的词必须在 verbs 里 */
-function verb(verbs: string[], extra?: (args: string[], v: string) => string | undefined): Check {
-  return (args) => {
-    const v = args.find((a) => !a.startsWith("-"));
-    if (!v || !verbs.includes(v)) return `allowed: ${verbs.join(", ")}`;
-    return extra?.(args, v) ?? args;
-  };
+/**
+ * systemctl：动词之外的词都是单元名，所以「第一个不带 - 的词」不能是某个参数的值
+ *（-p status restart nginx 里 status 是 -p 的值，真动词是 restart）。参数按白名单收，带值的必须粘着写。
+ */
+const SYSTEMCTL_VERBS = ["status", "is-active", "is-enabled", "is-failed", "list-units", "list-timers", "list-unit-files", "list-sockets", "list-dependencies", "cat", "show"];
+const SYSTEMCTL_PLAIN = new Set(["--no-pager", "--full", "--all", "--failed", "--plain", "--no-legend", "--quiet", "--user", "--system", "--value", "--reverse", "--after", "--before", "--recursive", "--show-types", "--with-dependencies"]);
+const SYSTEMCTL_VALUED = new Set(["--lines", "--output", "--type", "--state", "--property"]);
+function systemctl(args: string[]): string[] | string {
+  for (const a of args) {
+    if (!a.startsWith("-")) continue;
+    if (a.startsWith("--")) {
+      const f = flag(a);
+      if (SYSTEMCTL_PLAIN.has(f) && !a.includes("=")) continue;
+      if (SYSTEMCTL_VALUED.has(f) && a.includes("=")) continue;
+      return `${f} is not allowed here; allowed: ${[...SYSTEMCTL_PLAIN].join(" ")} and ${[...SYSTEMCTL_VALUED].map((x) => `${x}=VALUE`).join(" ")}`;
+    }
+    // 短参数：不带值的 -l -a -q -r 可以连写；带值的 -n -o -t -p 值要粘着写（-n50、-pMainPID）
+    if (/^-[laqr]+$/.test(a) || /^-n\d+$/.test(a) || /^-[otp][A-Za-z0-9_.,@-]+$/.test(a)) continue;
+    return `${a} is not allowed here; write short options with the value attached (-n50, -pMainPID) or use --lines=50`;
+  }
+  const v = args.find((a) => !a.startsWith("-"));
+  if (!v || !SYSTEMCTL_VERBS.includes(v)) return `allowed: ${SYSTEMCTL_VERBS.join(", ")}`;
+  return args;
+}
+
+/** date：带值的 -d -r -f 只是换个时间来显示；别的不带 - 或 + 的词会被当成要设的时间 */
+function date(args: string[]): string[] | string {
+  const bad = deny(["-s", "--set"], "not allowed (sets the clock)")(args);
+  if (typeof bad === "string") return bad;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    if (["-d", "-r", "-f", "--date", "--reference", "--file"].includes(a)) i++;
+    else if (!a.startsWith("-") && !a.startsWith("+")) return "a bare time sets the clock; use +FORMAT or -d STRING";
+  }
+  return args;
 }
 
 const withFlag = (args: string[], f: string, ...more: string[]) =>
@@ -67,16 +102,22 @@ function docker(args: string[]): string[] | string {
   if (!rule) return `docker ${sub} is not read-only; allowed: ${Object.keys(DOCKER_SUB).join(", ")}`;
   let rest = args.slice(1);
   let action = sub;
+  /** 子命令自己的参数从 rest 的第几个开始（compose 的全局 -f 是指定文件，不是 logs 的跟随） */
+  let own = 0;
   if (rule !== true) {
     let i = 0;
     if (sub === "compose") while (i < rest.length && (rest[i] as string).startsWith("-")) i += COMPOSE_VALUED.has(flag(rest[i] as string)) && !(rest[i] as string).includes("=") ? 2 : 1;
     const s2 = rest[i];
     if (!s2 || !rule.includes(s2)) return `docker ${sub} allows only: ${rule.join(", ")}`;
     action = s2;
-    rest = [...rest.slice(0, i), s2, ...rest.slice(i + 1)];
+    own = i + 1;
   }
   if (action === "logs") {
-    const bad = deny(["-f", "--follow"], "not allowed (logs must end)")(rest);
+    const bad = deny(["-f", "--follow"], "not allowed (logs must end)")(rest.slice(own));
+    if (typeof bad === "string") return bad;
+  }
+  if (action === "config") {
+    const bad = deny(["-o", "--output"], "not allowed (writes a file)")(rest.slice(own));
     if (typeof bad === "string") return bad;
   }
   const out = [sub, ...rest];
@@ -89,11 +130,20 @@ function curl(args: string[]): string[] | string {
     "-d", "--data*", "-F", "--form*", "-T", "--upload-file", "-o", "-O", "--output*", "--remote-name*",
     "-K", "--config", "-c", "--cookie-jar", "-D", "--dump-header", "--trace*", "--stderr", "--libcurl",
     "--json", "--create-dirs", "-x", "--proxy", "--unix-socket", "--abstract-unix-socket", "-Z", "--parallel*",
+    // 后写的会盖掉下面强加的协议限制；--next 之后前面的选项全部作废
+    "--proto*", "--next", "--etag-save", "--hsts", "--alt-svc", "--engine", "--expand-*", "--output-dir",
   ])(args);
   if (typeof bad === "string") return bad;
+  if (args.includes("-:")) return "-: is not allowed in read-only mode";
   for (let i = 0; i < args.length; i++) {
     const f = flag(args[i] as string);
-    if (f === "-X" || f === "--request") {
+    // -XPOST（值粘着写）、--requ（缩写）也算
+    const attached = /^-X(.+)$/.exec(args[i] as string)?.[1];
+    if (attached !== undefined) {
+      if (!/^(GET|HEAD)$/i.test(attached)) return "only GET and HEAD requests are allowed";
+      continue;
+    }
+    if (f === "-X" || (f.length >= 4 && "--request".startsWith(f))) {
       const m = ((args[i] as string).includes("=") ? (args[i] as string).split("=")[1] : args[i + 1]) ?? "";
       if (!/^(GET|HEAD)$/i.test(m)) return "only GET and HEAD requests are allowed";
     }
@@ -155,11 +205,12 @@ const RULES: Record<string, Check> = {
   cat: OK, head: OK, wc: OK, stat: OK, du: OK, df: OK, free: OK, uptime: OK, uname: OK, id: OK,
   w: OK, last: OK, readlink: OK, realpath: OK, md5sum: OK, sha256sum: OK, sha1sum: OK, getent: OK,
   ls: OK, grep: OK, egrep: OK, fgrep: OK, zgrep: OK, zcat: OK, dig: OK, nslookup: OK, host: OK,
-  ps: OK, pgrep: OK, lsof: OK, vmstat: OK, iostat: OK, mpstat: OK, pidstat: OK, netstat: OK,
-  ss: deny(["-K", "--kill"], "not allowed (closes sockets)"),
+  ps: OK, pgrep: OK, lsof: OK, vmstat: OK, iostat: OK, mpstat: OK, netstat: OK,
+  pidstat: deny(["-e"], "not allowed (runs a program)"),
+  ss: deny(["-K", "--kill", "-D", "--diag"], "not allowed (closes sockets or writes a file)"),
   nproc: OK, lscpu: OK, lsblk: OK, whoami: OK, groups: OK,
   tail: deny(["-f", "-F", "--follow", "--retry"], "not allowed (must end)"),
-  date: deny(["-s", "--set"], "not allowed (sets the clock)"),
+  date,
   hostname: (a) => (a.every((x) => /^-[fisdAI]+$/.test(x)) ? a : "hostname with a name sets it; only flags like -f -I are allowed"),
   file: deny(["-C", "--compile"]),
   sar: deny(["-o"], "not allowed (writes a file)"),
@@ -167,10 +218,10 @@ const RULES: Record<string, Check> = {
   top: (a) => withFlag(withFlag(a, "-n", "1"), "-b"),
   find: deny(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint*", "-fls"]),
   journalctl: (a) => {
-    const bad = deny(["--rotate", "--vacuum-*", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "-f", "--follow"])(a);
+    const bad = deny(["--rotate", "--vacuum-*", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "--cursor-file", "-f", "--follow"])(a);
     return typeof bad === "string" ? bad : withFlag(bad, "--no-pager");
   },
-  systemctl: verb(["status", "is-active", "is-enabled", "is-failed", "list-units", "list-timers", "list-unit-files", "list-sockets", "list-dependencies", "cat", "show"]),
+  systemctl,
   docker,
   crontab,
   nginx: (a) => (a.length > 0 && a.every((x) => ["-t", "-T", "-v", "-V", "-q"].includes(x)) ? a : "only nginx -t / -T / -v / -V"),

@@ -88,7 +88,7 @@ test("工具清单合宿主的规矩；免问和永远问的名字都在清单�
     else assert.ok(!free.includes(t.name), `${t.name} 能改东西，不该免问`);
   }
   for (const n of ["infra_add", "infra_update", "infra_remove"]) assert.notEqual(tools.find((t) => t.name === n)?.effect, "read", n);
-  assert.deepEqual([...always].sort(), ["db_execute", "infra_remove", "server_exec"]);
+  assert.deepEqual([...always].sort(), ["db_execute", "infra_remove", "infra_update", "server_exec"]);
 });
 
 async function seed(f: Fake) {
@@ -160,6 +160,22 @@ test("远程命令里 AI 给的值都包在引号里：路径、模式、容器�
   const q = await byName(tools, "server_query").run({ argv: ["sh", "-c", "id"] }, origin);
   assert.equal(q.isError, true);
   assert.equal(f.calls.length, 4, "白名单外的命令不发出去");
+});
+
+test("当路径用的参数以 - 开头：不能被 find / ls / grep 当成选项或表达式（find -delete）", async () => {
+  const f = fake();
+  const { web } = await seed(f);
+  const tools = allTools(f.env);
+  const origin = { origin: { project: "p", resources: [web.id] } };
+  await byName(tools, "server_find").run({ path: "-delete" }, origin);
+  await byName(tools, "server_ls").run({ path: "-la" }, origin);
+  await byName(tools, "server_grep").run({ pattern: "x", path: "-rf" }, origin);
+  await byName(tools, "server_read").run({ path: "--help" }, origin);
+  assert.equal(f.calls.length, 4);
+  for (const c of f.calls) {
+    assert.doesNotMatch(c.command, /'\\?'?-(delete|la|rf|-help)/, c.command);
+    assert.match(c.command, /\.\/-(delete|la|rf|-help)/, c.command);
+  }
 });
 
 test("每次调用记一行：成功的、失败的都有，参数和结果能点开", async () => {

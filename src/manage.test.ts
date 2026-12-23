@@ -164,3 +164,28 @@ test("密码不回显：结果、错误、调用记录里都没有；记录里�
   assert.ok(!JSON.stringify(h.data).includes(secret), "连接清单里没有密码");
   assert.equal(h.secrets.get(`pw.${idOf(h, "db")}.read`), `${secret}-2`);
 });
+
+test("infra_update 把连接改指别处：存着的密码不跟着走，清掉等主人重填；只改名字、备注的不动", async () => {
+  const h = fakeHost();
+  const picked: string[] = [];
+  const call = project(h, () => picked);
+  await call("infra_add", { kind: "mysql", name: "orders", host: "10.0.0.5", user: "ro", password: "pw-read", op_user: "rw", op_password: "pw-op" });
+  picked.push(idOf(h, "orders"));
+  const key = (role: string) => `pw.${idOf(h, "orders")}.${role}`;
+  // 只改备注：密码都在
+  assert.ok(!failed(await call("infra_update", { connection: "orders", note: "main db" })));
+  assert.equal(h.secrets.get(key("read")), "pw-read");
+  assert.equal(h.secrets.get(key("op")), "pw-op");
+  // 只换可操作的账号：只清可操作的那份
+  assert.ok(!failed(await call("infra_update", { connection: "orders", op_user: "root" })));
+  assert.equal(h.secrets.get(key("read")), "pw-read");
+  assert.equal(h.secrets.has(key("op")), false);
+  // 改地址但同时给了新密码：用新给的
+  assert.ok(!failed(await call("infra_update", { connection: "orders", host: "10.0.0.6", password: "pw-read-2" })));
+  assert.equal(h.secrets.get(key("read")), "pw-read-2");
+  // 改地址没给密码：清掉，并在回话里说明
+  const r = await call("infra_update", { connection: "orders", host: "203.0.113.9" });
+  assert.ok(!failed(r), text(r));
+  assert.equal(h.secrets.has(key("read")), false);
+  assert.match(text(r), /Because host changed, the stored password/);
+});

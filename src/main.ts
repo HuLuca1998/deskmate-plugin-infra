@@ -2,7 +2,7 @@
  * 「服务器与数据」插件的命令（Deskmate 插件接口 3.0，adr-034）：没有常驻进程，有调用时宿主才起进程跑一条命令。
  * 每条命令都按「全新进程」来写：连接清单每次从 ctx.data 读，调用记录在 dataDir 的文件里，模块里不留要跨调用的东西。
  * - 29 个工具写在清单 tools 里（构建时由 tools.ts 生成），被调时跑同名命令；读的在 freeTools 里免问，
- *   server_exec / db_execute / infra_remove 在 alwaysAsk 里每次问；管连接的 infra_add / update / remove / test 都不免问；
+ *   server_exec / db_execute / infra_update / infra_remove 在 alwaysAsk 里每次问；管连接的 infra_add / update / remove / test 都不免问；
  * - 连接经 ctx.resources.provide 报给宿主（宿主存着），主人在项目设置里勾哪个项目能用（product.md 第 148 条）；
  * - context：对话开场带一小段；prune：清单触发器每 6 小时清一次旧记录；
  * - 插件页 ctx.call("infra.<方法>")；改了推 "infra.changed"，有新调用推 "infra.logged"。

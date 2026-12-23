@@ -299,11 +299,33 @@ export function manageTools(env) {
             if (via) next.via = via;
             else delete next.via;
         }
+        const moved = [
+            "host",
+            "port",
+            "via",
+            "tls",
+            "user",
+            "opUser"
+        ].filter((k)=>next[k] !== before[k]);
+        const cleared = [];
+        if (before.kind !== "server" && moved.length > 0) {
+            const opOnly = moved.every((k)=>k === "opUser");
+            for (const role of [
+                "read",
+                "op"
+            ]){
+                if (passwords[role] !== undefined) continue;
+                if (role === "read" && opOnly) continue;
+                passwords[role] = null;
+                cleared.push(role === "read" ? "password" : "op_password");
+            }
+        }
         const c = await env.store.save(next, passwords);
         await changed();
+        const note = cleared.length ? `\nBecause ${moved.join(", ")} changed, the stored ${cleared.join(" and ")} was removed; the owner (or you, with their say) must give it again.` : "";
         return {
             conn: c,
-            text: `Updated "${c.name}".\n${await describe(env, o, c)}`,
+            text: `Updated "${c.name}".${note}\n${await describe(env, o, c)}`,
             summary: `update ${c.name}`
         };
     });

@@ -1,4 +1,4 @@
-import { int, needOperate, OUT, optStr, pick, reqStr, sshTarget, tool } from "./kit.js";
+import { int, needOperate, OUT, optStr, pick, reqPath, reqStr, sshTarget, tool } from "./kit.js";
 import { checkQuery, QUERY_PROGRAMS } from "./query-rules.js";
 import { joinArgv, shellQuote as q, wrapRemote } from "./shell.js";
 import { explainSsh } from "./ssh.js";
@@ -187,7 +187,7 @@ echo; echo "## tcp states"; ss -tanH 2>/dev/null | awk '{c[$1]++} END{for(s in c
                 description: "Default 200"
             }
         }, (a)=>{
-            const path = reqStr(a.path, "path", 1024);
+            const path = reqPath(a.path, "path");
             const d = int(a.depth, 1, 1, 3);
             const n = int(a.limit, 200, 1, 1000);
             const sort = a.sort === "mtime" ? "sort -t '\t' -k3,3r" : a.sort === "size" ? "sort -t '\t' -k2,2nr" : "sort -t '\t' -k5,5";
@@ -222,7 +222,7 @@ echo "mode\tbytes\tmtime\towner\tpath\tlink"
                 description: "Read the last N lines instead (best for logs)"
             }
         }, (a)=>{
-            const path = reqStr(a.path, "path", 1024);
+            const path = reqPath(a.path, "path");
             const p = q(path);
             const gz = /\.gz$/i.test(path);
             const cat = gz ? `zcat -- ${p}` : `cat -- ${p}`;
@@ -281,7 +281,7 @@ ${read}`,
             }
         }, (a)=>{
             const pattern = reqStr(a.pattern, "pattern", 1000);
-            const path = reqStr(a.path, "path", 1024);
+            const path = reqPath(a.path, "path");
             const inc = optStr(a.include, 200);
             const ctx = int(a.context, 0, 0, 5);
             const m = int(a.max_matches, 100, 1, 500);
@@ -346,7 +346,7 @@ fi`,
                 description: "Default 100"
             }
         }, (a)=>{
-            const path = reqStr(a.path, "path", 1024);
+            const path = reqPath(a.path, "path");
             const parts = [
                 `find ${q(path)} -maxdepth ${int(a.max_depth, 5, 1, 10)}`
             ];

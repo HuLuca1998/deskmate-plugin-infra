@@ -177,14 +177,18 @@ const BLOCKED = new Set([
   "FLUSHALL", "FLUSHDB", "SHUTDOWN", "DEBUG", "REPLICAOF", "SLAVEOF", "FAILOVER", "MODULE",
   "MONITOR", "SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "SYNC", "PSYNC", "BLPOP", "BRPOP", "BLMOVE",
   "BRPOPLPUSH", "BZPOPMIN", "BZPOPMAX", "BLMPOP", "BZMPOP", "WAIT", "WAITAOF", "QUIT", "RESET", "HELLO", "AUTH", "SELECT",
+  // 脚本里能调上面任何一条被拦的命令（EVAL "return redis.call('FLUSHALL')"）：整类拦掉
+  "EVAL", "EVAL_RO", "EVALSHA", "EVALSHA_RO", "FCALL", "FCALL_RO",
+  // 整库对调、把键搬到别的实例、整库遍历卡住服务（用 redis_scan）
+  "SWAPDB", "MIGRATE", "KEYS",
 ]);
 const BLOCKED_SUB: Record<string, string[]> = {
   CONFIG: ["SET", "REWRITE", "RESETSTAT"],
   ACL: ["SETUSER", "DELUSER", "SAVE", "LOAD"],
   CLUSTER: ["RESET", "FAILOVER", "FORGET", "FLUSHSLOTS", "DELSLOTS", "SETSLOT"],
   CLIENT: ["KILL", "PAUSE", "NO-EVICT"],
-  SCRIPT: ["FLUSH"],
-  FUNCTION: ["FLUSH", "DELETE", "RESTORE"],
+  SCRIPT: ["FLUSH", "LOAD", "KILL"],
+  FUNCTION: ["FLUSH", "DELETE", "RESTORE", "LOAD"],
 };
 
 export function blockedCommand(argv: string[]): string | undefined {
