@@ -2,7 +2,7 @@
   "id": "infra",
   "name": "服务器与数据",
   "description": "让 agent 安全地查服务器、MySQL 和 Redis：读的工具随便用，能改东西的只在主人打开「可操作」的连接上、每次都问主人。连接按项目勾选，项目设置里没勾的看不见。",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "engines": {
     "deskmate": "^3.0"
   },
