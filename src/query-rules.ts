@@ -165,6 +165,13 @@ function docker(args: string[]): string[] | string {
     const bad = deny(["-f", "--follow"], "not allowed (logs must end)", "n")(rest.slice(own));
     if (typeof bad === "string") return bad;
   }
+  if (action === "inspect") {
+    // 模板能把环境变量的值整段打出来；要看环境变量用 docker_inspect（只给名字）
+    const mine = rest.slice(own);
+    const tpl = mine.flatMap((a, i) => (a === "-f" || a === "--format" ? [mine[i + 1] ?? ""] : /^(--format=|-f)/.test(a) ? [a] : []));
+    if (tpl.some((t) => /env/i.test(t) || /\.Config\s*(\}|\)|\||$)/.test(t) || /\{\{\s*(json\s+)?\.\s*\}\}/.test(t)))
+      return "docker inspect: a --format that prints Env, the whole .Config or the whole object is not allowed here (env values are hidden); name the fields you need, or use docker_inspect";
+  }
   if (action === "config") {
     const bad = deny(["-o", "--output"], "not allowed (writes a file)")(rest.slice(own));
     if (typeof bad === "string") return bad;

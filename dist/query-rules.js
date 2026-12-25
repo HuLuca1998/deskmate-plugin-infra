@@ -291,6 +291,15 @@ function docker(args) {
         ], "not allowed (logs must end)", "n")(rest.slice(own));
         if (typeof bad === "string") return bad;
     }
+    if (action === "inspect") {
+        const mine = rest.slice(own);
+        const tpl = mine.flatMap((a, i)=>a === "-f" || a === "--format" ? [
+                mine[i + 1] ?? ""
+            ] : /^(--format=|-f)/.test(a) ? [
+                a
+            ] : []);
+        if (tpl.some((t)=>/env/i.test(t) || /\.Config\s*(\}|\)|\||$)/.test(t) || /\{\{\s*(json\s+)?\.\s*\}\}/.test(t))) return "docker inspect: a --format that prints Env, the whole .Config or the whole object is not allowed here (env values are hidden); name the fields you need, or use docker_inspect";
+    }
     if (action === "config") {
         const bad = deny([
             "-o",

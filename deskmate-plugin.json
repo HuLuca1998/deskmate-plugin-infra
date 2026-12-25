@@ -686,7 +686,7 @@
     {
       "name": "server_query",
       "title": "只读命令",
-      "description": "Run one read-only command given as argv (no shell: no pipes, redirects, ; or $()). Only allow-listed programs with read-only flags: cat crontab curl date df dig dmesg docker du egrep fgrep file find free getent grep groups head host hostname id iostat ip journalctl last ls lsblk lscpu lsof md5sum mpstat netstat nginx nproc nslookup openssl pgrep pidstat ping ps readlink realpath sar sha1sum sha256sum ss stat systemctl tail top uname uptime vmstat w wc whoami zcat zgrep. E.g. [\"nginx\",\"-T\"], [\"crontab\",\"-l\"], [\"curl\",\"-sS\",\"http://127.0.0.1:8080/health\"], [\"cat\",\"/proc/1234/limits\"], [\"openssl\",\"s_client\",\"-connect\",\"example.com:443\"]. Anything else: server_exec on an operate-mode connection.",
+      "description": "Run one read-only command given as argv (no shell: no pipes, redirects, ; or $()). Only allow-listed programs with read-only flags: cat crontab curl date df dig dmesg docker du egrep fgrep file find free getent grep groups head host hostname id iostat ip journalctl last ls lsblk lscpu lsof md5sum mpstat netstat nginx nproc nslookup openssl pgrep pidstat ping ps readlink realpath sar sha1sum sha256sum ss stat systemctl tail top uname uptime vmstat w wc whoami zcat zgrep. E.g. [\"nginx\",\"-T\"], [\"crontab\",\"-l\"], [\"curl\",\"-sS\",\"http://127.0.0.1:8080/health\"], [\"cat\",\"/proc/1234/limits\"], [\"openssl\",\"s_client\",\"-connect\",\"example.com:443\"]. docker inspect / compose config hide env values and secret-looking settings. Anything else: server_exec on an operate-mode connection.",
       "effect": "read",
       "inputSchema": {
         "type": "object",

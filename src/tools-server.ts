@@ -2,6 +2,7 @@
  * 服务器的工具（adr-032 §5.1、§5.4）：读的十四个只拼固定脚本，用户给的值一律过 shellQuote；
  * server_exec 在可操作的连接上跑任意命令，每次问主人（清单的 alwaysAsk）。
  */
+import { compactInspect, maskSecretsText, redactInspectText } from "./inspect.ts";
 import { type Env, int, needOperate, OUT, optStr, pick, reqPath, reqStr, sshTarget, type ToolSpec, tool } from "./kit.ts";
 import { checkQuery, fileGuard, QUERY_PROGRAMS } from "./query-rules.ts";
 import { joinArgv, shellQuote as q, wrapRemote } from "./shell.ts";
@@ -400,7 +401,7 @@ $D stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t
       {
         name: "server_query",
         title: "只读命令",
-        description: `Run one read-only command given as argv (no shell: no pipes, redirects, ; or $()). Only allow-listed programs with read-only flags: ${QUERY_PROGRAMS.join(" ")}. E.g. ["nginx","-T"], ["crontab","-l"], ["curl","-sS","http://127.0.0.1:8080/health"], ["cat","/proc/1234/limits"], ["openssl","s_client","-connect","example.com:443"]. Anything else: server_exec on an operate-mode connection.`,
+        description: `Run one read-only command given as argv (no shell: no pipes, redirects, ; or $()). Only allow-listed programs with read-only flags: ${QUERY_PROGRAMS.join(" ")}. E.g. ["nginx","-T"], ["crontab","-l"], ["curl","-sS","http://127.0.0.1:8080/health"], ["cat","/proc/1234/limits"], ["openssl","s_client","-connect","example.com:443"]. docker inspect / compose config hide env values and secret-looking settings. Anything else: server_exec on an operate-mode connection.`,
         effect: "read",
         inputSchema: {
           type: "object",
@@ -417,7 +418,12 @@ $D stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t
         if ("error" in guard) throw new InputError(guard.error);
         const r = await remote(env, c, guard.script + joinArgv(checked.argv), { maxBytes: OUT.max });
         const code = r.code && r.code !== 0 ? `\n[exit ${r.code}]` : "";
-        return { conn: c, text: (r.text || "(no output)") + code, truncated: r.truncated, summary: checked.argv.join(" ") };
+        // 和 docker_inspect 一个口径：容器的环境变量只留名字；compose config 里插值后的密码打码
+        const [prog, a1, a2] = checked.argv;
+        const inspect = prog === "docker" && (a1 === "inspect" || a2 === "inspect");
+        const config = prog === "docker" && a1 === "compose" && checked.argv.includes("config");
+        const text = inspect ? redactInspectText(r.text) : config ? maskSecretsText(r.text) : r.text;
+        return { conn: c, text: (text || "(no output)") + code, truncated: r.truncated, summary: checked.argv.join(" ") };
       },
     ),
     tool(
@@ -447,46 +453,4 @@ $D stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t
       },
     ),
   ];
-}
-
-/** docker inspect 的 JSON 挑出查问题用的几样，环境变量只留名字 */
-export function compactInspect(raw: string): string {
-  let list: unknown;
-  try {
-    list = JSON.parse(raw);
-  } catch {
-    return raw.slice(0, 4000);
-  }
-  if (!Array.isArray(list) || !list.length) return raw.slice(0, 4000);
-  const x = list[0] as Record<string, any>;
-  const lines: string[] = [];
-  const st = x.State ?? {};
-  const cfg = x.Config ?? {};
-  const hc = x.HostConfig ?? {};
-  const labels: Record<string, string> = cfg.Labels ?? {};
-  lines.push(`name: ${String(x.Name ?? "").replace(/^\//, "")}`, `image: ${cfg.Image ?? ""}`);
-  lines.push(`command: ${[...(cfg.Entrypoint ?? []), ...(cfg.Cmd ?? [])].join(" ")}`);
-  lines.push(`state: ${st.Status} running=${st.Running} exit=${st.ExitCode} oom_killed=${st.OOMKilled} started=${st.StartedAt} finished=${st.FinishedAt}${st.Error ? ` error=${st.Error}` : ""}`);
-  lines.push(`restart: policy=${hc.RestartPolicy?.Name ?? ""} count=${x.RestartCount ?? 0}`);
-  if (st.Health) {
-    lines.push(`health: ${st.Health.Status} failing_streak=${st.Health.FailingStreak}`);
-    for (const h of (st.Health.Log ?? []).slice(-3)) lines.push(`  ${h.End} exit=${h.ExitCode} ${String(h.Output ?? "").trim().slice(0, 300)}`);
-  }
-  const compose = Object.entries(labels).filter(([k]) => k.startsWith("com.docker.compose."));
-  if (compose.length) {
-    lines.push("compose:");
-    for (const [k, v] of compose) if (/project|service|working_dir|config_files|oneoff/.test(k)) lines.push(`  ${k.replace("com.docker.compose.", "")}: ${v}`);
-  }
-  if (Array.isArray(x.Mounts) && x.Mounts.length) {
-    lines.push("mounts:");
-    for (const m of x.Mounts) lines.push(`  ${m.Source ?? m.Name} -> ${m.Destination} (${m.RW ? "rw" : "ro"})`);
-  }
-  const ports = x.NetworkSettings?.Ports ?? {};
-  const p = Object.entries(ports).map(([k, v]) => `${k}${Array.isArray(v) ? ` <- ${v.map((b: any) => `${b.HostIp}:${b.HostPort}`).join(",")}` : ""}`);
-  if (p.length) lines.push(`ports: ${p.join("  ")}`);
-  const nets = Object.entries(x.NetworkSettings?.Networks ?? {}).map(([k, v]: [string, any]) => `${k}=${v?.IPAddress ?? ""}`);
-  if (nets.length) lines.push(`networks: ${nets.join("  ")}`);
-  const env: string[] = (cfg.Env ?? []).map((e: string) => e.split("=")[0]);
-  if (env.length) lines.push(`env (names only): ${env.join(" ")}`);
-  return lines.join("\n");
 }
