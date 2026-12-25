@@ -123,10 +123,23 @@ export function sshTarget(c, role) {
     };
 }
 export async function linkTo(env, c) {
-    if (!c.via) return env.tcp(c.host, c.port);
+    if (!c.via) return stopOnAbort(env, await env.tcp(c.host, c.port));
     const via = env.store.get(c.via);
     if (!via || via.kind !== "server") throw new InputError(`Connection "${c.name}" goes through a server that no longer exists.`);
-    return env.tunnel(sshTarget(via, "read"), c.host, c.port);
+    return stopOnAbort(env, env.tunnel(sshTarget(via, "read"), c.host, c.port));
+}
+function stopOnAbort(env, link) {
+    const signal = env.signal;
+    if (!signal) return link;
+    const stop = ()=>link.stream.destroy();
+    if (signal.aborted) stop();
+    else {
+        signal.addEventListener("abort", stop, {
+            once: true
+        });
+        link.stream.once("close", ()=>signal.removeEventListener("abort", stop));
+    }
+    return link;
 }
 const serverName = (host)=>net.isIP(host) ? {} : {
         servername: host

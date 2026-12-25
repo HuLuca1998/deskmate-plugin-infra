@@ -3,6 +3,7 @@
  * 键是 `pw.<id>.read` / `pw.<id>.op`。页面发来的东西当 unknown 逐项检查，出错的话给主人看（中文）。
  */
 import crypto from "node:crypto";
+import { validHost, validSshUser } from "./ssh.ts";
 import { type Conn, InputError, type Kind, type Mode, type Tls } from "./types.ts";
 
 export interface DataApi {
@@ -60,8 +61,24 @@ function token(v: unknown, label: string, max: number, required = false): string
   return t;
 }
 
+/** 主机：域名、IP、IPv6、ssh 别名用得着的字符之外一概不收（分号、$、反引号这些会进给主人粘贴的命令和老版本 ssh 的 ProxyCommand） */
+function hostOf(v: unknown): string {
+  const h = token(v, "主机", 255, true) as string;
+  if (!validHost(h)) throw new InputError("主机只能用字母、数字和 . _ - : @ [ ]（域名、IP 或 ~/.ssh/config 里的别名）");
+  return h;
+}
+
+/** ssh 的登录名：和 ssh.ts 用的时候查的是同一条，存得进去就用得了 */
+function sshUser(v: unknown, label: string): string | undefined {
+  const u = token(v, label, 64);
+  if (u !== undefined && !validSshUser(u)) throw new InputError(`${label}只能用字母、数字和 . _ + - \\（不带 @主机）`);
+  return u;
+}
+
 function port(v: unknown, fallback?: number): number | undefined {
   if (v === undefined || v === null || v === "") return fallback;
+  // 字符串只认十进制数字：Number() 还认 0x16、1e3 这些写法
+  if (typeof v === "string" && !/^\d+$/.test(v.trim())) throw new InputError("端口要是 1–65535 的整数");
   const n = typeof v === "string" ? Number(v) : v;
   if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 65535) throw new InputError("端口要是 1–65535 的整数");
   return n;
@@ -87,11 +104,12 @@ export function readConn(raw: unknown, base: { id: string; createdAt: number; no
     createdAt: base.createdAt,
     updatedAt: base.now,
   };
-  const host = token(r.host, "主机", 255, true) as string;
+  const host = hostOf(r.host);
   const via = str(r.via, "经过的服务器", 20);
+  if (via !== undefined && !ID.test(via)) throw new InputError("经过的服务器不对，重新选一台");
   if (kind === "server") {
-    const user = token(r.user, "账号", 64);
-    const opUser = token(r.opUser, "操作账号", 64);
+    const user = sshUser(r.user, "账号");
+    const opUser = sshUser(r.opUser, "操作账号");
     const identityFile = str(r.identityFile, "私钥路径", 1024);
     const opIdentityFile = str(r.opIdentityFile, "操作私钥路径", 1024);
     const p = port(r.port);

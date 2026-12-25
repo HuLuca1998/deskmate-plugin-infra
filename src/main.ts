@@ -25,6 +25,8 @@ export interface CommandContext {
   secrets: SecretsApi;
   resources: { provide(items: { id: string; kind: string; name: string; note?: string }[]): Promise<void> };
   emit(topic: string, data?: unknown): Promise<void>;
+  /** 宿主不等这条命令了（超时、页面关了）：尽快停（16-plugins §2.1） */
+  signal?: AbortSignal;
 }
 
 export type Command = (params: unknown, ctx: CommandContext) => Promise<unknown>;
@@ -36,7 +38,7 @@ const rec = (v: unknown): Record<string, unknown> =>
 async function envOf(ctx: CommandContext): Promise<Env> {
   const store = new ConnStore(ctx.data, ctx.secrets);
   store.load(await ctx.data.get());
-  return { store, audit: new Audit(ctx.dataDir), ssh: sshRun, tunnel: sshTunnel, tcp: tcpConnect };
+  return { store, audit: new Audit(ctx.dataDir), ssh: sshRun, tunnel: sshTunnel, tcp: tcpConnect, ...(ctx.signal ? { signal: ctx.signal } : {}) };
 }
 
 /** 页面开着时刷新；推不到不算出错 */

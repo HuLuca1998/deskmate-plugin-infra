@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { validHost, validSshUser } from "./ssh.js";
 import { InputError } from "./types.js";
 let queue = Promise.resolve();
 function inTurn(run) {
@@ -35,8 +36,19 @@ function token(v, label, max, required = false) {
     if (t !== undefined && (/\s/.test(t) || t.startsWith("-"))) throw new InputError(`${label}不能有空格、不能以 - 开头`);
     return t;
 }
+function hostOf(v) {
+    const h = token(v, "主机", 255, true);
+    if (!validHost(h)) throw new InputError("主机只能用字母、数字和 . _ - : @ [ ]（域名、IP 或 ~/.ssh/config 里的别名）");
+    return h;
+}
+function sshUser(v, label) {
+    const u = token(v, label, 64);
+    if (u !== undefined && !validSshUser(u)) throw new InputError(`${label}只能用字母、数字和 . _ + - \\（不带 @主机）`);
+    return u;
+}
 function port(v, fallback) {
     if (v === undefined || v === null || v === "") return fallback;
+    if (typeof v === "string" && !/^\d+$/.test(v.trim())) throw new InputError("端口要是 1–65535 的整数");
     const n = typeof v === "string" ? Number(v) : v;
     if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 65535) throw new InputError("端口要是 1–65535 的整数");
     return n;
@@ -59,11 +71,12 @@ export function readConn(raw, base) {
         createdAt: base.createdAt,
         updatedAt: base.now
     };
-    const host = token(r.host, "主机", 255, true);
+    const host = hostOf(r.host);
     const via = str(r.via, "经过的服务器", 20);
+    if (via !== undefined && !ID.test(via)) throw new InputError("经过的服务器不对，重新选一台");
     if (kind === "server") {
-        const user = token(r.user, "账号", 64);
-        const opUser = token(r.opUser, "操作账号", 64);
+        const user = sshUser(r.user, "账号");
+        const opUser = sshUser(r.opUser, "操作账号");
         const identityFile = str(r.identityFile, "私钥路径", 1024);
         const opIdentityFile = str(r.opIdentityFile, "操作私钥路径", 1024);
         const p = port(r.port);

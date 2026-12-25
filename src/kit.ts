@@ -33,6 +33,8 @@ export interface Env {
   tcp: typeof tcpConnect;
   /** 连接清单改了（管连接的工具）：报资源、告诉插件页 */
   changed?: () => Promise<void>;
+  /** 宿主不等了（超时、页面关了）：ssh 子进程、数据库和 Redis 的连接跟着停，不留到各自的超时 */
+  signal?: AbortSignal;
 }
 
 /** 连接的地址：给 AI 看、给主人看都用这一种写法 */
@@ -165,10 +167,23 @@ export function sshTarget(c: ServerConn, role: Role): SshTarget {
 
 /** 数据库、Redis 的底层流：直连，或经过某台服务器的隧道（隧道总用那台服务器的读账号） */
 export async function linkTo(env: Env, c: MysqlConn | RedisConn): Promise<Link> {
-  if (!c.via) return env.tcp(c.host, c.port);
+  if (!c.via) return stopOnAbort(env, await env.tcp(c.host, c.port));
   const via = env.store.get(c.via);
   if (!via || via.kind !== "server") throw new InputError(`Connection "${c.name}" goes through a server that no longer exists.`);
-  return env.tunnel(sshTarget(via, "read"), c.host, c.port);
+  return stopOnAbort(env, env.tunnel(sshTarget(via, "read"), c.host, c.port));
+}
+
+/** 宿主喊停时把底下的流关掉：等在上面的握手、查询跟着醒过来报错，隧道的 ssh 也跟着退 */
+function stopOnAbort(env: Env, link: Link): Link {
+  const signal = env.signal;
+  if (!signal) return link;
+  const stop = () => link.stream.destroy();
+  if (signal.aborted) stop();
+  else {
+    signal.addEventListener("abort", stop, { once: true });
+    link.stream.once("close", () => signal.removeEventListener("abort", stop));
+  }
+  return link;
 }
 
 /** TLS 的 SNI 只能是域名，IP 不给 */

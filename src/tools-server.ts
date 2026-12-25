@@ -38,6 +38,7 @@ export async function remote(
   const r = await env.ssh(t, wrapRemote(script, { timeout, maxBytes, bash: !!o.bash, gentle: o.gentle !== false }), {
     timeoutMs: (timeout + 12) * 1000,
     maxBytes,
+    ...(env.signal ? { signal: env.signal } : {}),
   });
   if (r.code === undefined && !r.truncated && !r.timedOut) throw new Error(explainSsh(r.sshError, t));
   // 远端那头先到点（本机的计时器还没响）：输出是半截的，不说的话 AI 会把「没扫完」当成「没有」。

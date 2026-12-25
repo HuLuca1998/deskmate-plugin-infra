@@ -43,7 +43,7 @@ sudo -n true >/dev/null 2>&1 && echo "sudo=nopasswd" || echo "sudo=no"`;
 
 async function serverFacts(env: Env, c: ServerConn, role: Role, label: string, facts: string[], warnings: string[]) {
   const t = sshTarget(c, role);
-  const r = await env.ssh(t, wrapRemote(SERVER_CHECK, { timeout: 15, maxBytes: 8192 }), { timeoutMs: 30000, maxBytes: 8192 });
+  const r = await env.ssh(t, wrapRemote(SERVER_CHECK, { timeout: 15, maxBytes: 8192 }), { timeoutMs: 30000, maxBytes: 8192, ...(env.signal ? { signal: env.signal } : {}) });
   if (r.code === undefined) throw new Error(explainSsh(r.sshError, t));
   const kv = Object.fromEntries(
     r.out

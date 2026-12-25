@@ -14,7 +14,10 @@ async function envOf(ctx) {
         audit: new Audit(ctx.dataDir),
         ssh: sshRun,
         tunnel: sshTunnel,
-        tcp: tcpConnect
+        tcp: tcpConnect,
+        ...ctx.signal ? {
+            signal: ctx.signal
+        } : {}
     };
 }
 const emit = (ctx, topic)=>ctx.emit(topic, {}).catch(()=>{});

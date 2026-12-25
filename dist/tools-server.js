@@ -25,7 +25,10 @@ export async function remote(env, c, script, o = {}) {
         gentle: o.gentle !== false
     }), {
         timeoutMs: (timeout + 12) * 1000,
-        maxBytes
+        maxBytes,
+        ...env.signal ? {
+            signal: env.signal
+        } : {}
     });
     if (r.code === undefined && !r.truncated && !r.timedOut) throw new Error(explainSsh(r.sshError, t));
     const remoteTimeout = r.code !== undefined && TIMEOUT_CODES.has(r.code) && r.ms >= timeout * 1000 - 1000;

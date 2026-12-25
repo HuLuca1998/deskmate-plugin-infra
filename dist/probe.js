@@ -41,7 +41,10 @@ async function serverFacts(env, c, role, label, facts, warnings) {
         maxBytes: 8192
     }), {
         timeoutMs: 30000,
-        maxBytes: 8192
+        maxBytes: 8192,
+        ...env.signal ? {
+            signal: env.signal
+        } : {}
     });
     if (r.code === undefined) throw new Error(explainSsh(r.sshError, t));
     const kv = Object.fromEntries(r.out.toString("utf8").split("\n").map((l)=>[
