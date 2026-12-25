@@ -289,7 +289,7 @@ echo "mode\tbytes\tmtime\towner\tpath\tlink"
             },
             min_size: {
                 type: "string",
-                description: "e.g. 100M, 1G, 500k"
+                description: "e.g. 100M, 1G, 500k (the unit is required)"
             },
             modified_within_minutes: {
                 type: "integer",
@@ -326,7 +326,7 @@ echo "mode\tbytes\tmtime\towner\tpath\tlink"
             if (a.type === "f" || a.type === "d") parts.push(`-type ${a.type}`);
             const size = optStr(a.min_size, 20, "min_size");
             if (size) {
-                if (!/^\d+[kMG]?$/.test(size)) throw new InputError('min_size looks like "100M", "1G" or "500k"');
+                if (!/^\d+[kMG]$/.test(size)) throw new InputError('min_size needs a unit: "100M", "1G" or "500k"');
                 parts.push(`-size +${size}`);
             }
             if (a.modified_within_minutes !== undefined) parts.push(`-mmin -${int(a.modified_within_minutes, 60, 1, 525600)}`);

@@ -11,6 +11,7 @@ import { Audit } from "./audit.ts";
 import type { Env, ToolSpec } from "./kit.ts";
 import { ConnStore } from "./store.ts";
 import { bulk, err, type FakeRedis, fakeRedis, int, list, arr } from "./testing/fake-redis.ts";
+import { scanCount } from "./tools-redis.ts";
 import { allTools } from "./tools.ts";
 
 async function setup(redis: FakeRedis) {
@@ -65,7 +66,33 @@ test("redis_scan：没扫完回游标，带着它接着扫；类型和游标不�
   assert.equal(redis.connections, 3, "参数不对的一条连接都不开");
   assert.equal(redis.commands.length, sent);
   await s.run("redis_scan", { type: "hash", match: "h:*" });
-  assert.deepEqual(redis.commands.find((c) => c.includes("TYPE")), ["SCAN", "0", "MATCH", "h:*", "COUNT", "1000", "TYPE", "hash"]);
+  assert.deepEqual(redis.commands.find((c) => c.includes("TYPE")), ["SCAN", "0", "MATCH", "h:*", "COUNT", "100", "TYPE", "hash"]);
+});
+
+test("redis_scan 一轮看多少个槽：一扫全是时不超出 limit 太多（扫到的都回、不截），命中很稀时一轮看满 1000", async () => {
+  assert.equal(scanCount(100, 0, 0), 100, "第一轮：照 limit 来");
+  assert.equal(scanCount(100, 0, 100), 1000, "一个都没中：放开扫");
+  assert.equal(scanCount(50, 50, 100), 100, "一半命中：再看 100 个槽大概凑够");
+  assert.equal(scanCount(3, 97, 100), 10, "下限 10");
+  assert.equal(scanCount(200, 1, 100000), 1000);
+  // 一扫全是：每轮给多少个槽就回多少个键
+  let n = 0;
+  const dense = fakeRedis((argv) => {
+    if (argv[0] !== "SCAN") return undefined;
+    const count = Number(argv[argv.indexOf("COUNT") + 1]);
+    const keys = Array.from({ length: count }, () => `cache:item:${n++}`);
+    return arr([bulk("7"), list(keys)]);
+  });
+  const d = await (await setup(dense)).run("redis_scan", { match: "cache:item:*", limit: 50 });
+  const got = d.text.split("\n").filter((l) => l.startsWith("cache:item:"));
+  assert.equal(got.length, 50, "不多拿");
+  assert.equal(new Set(got).size, 50);
+  assert.match(d.text, /50 keys so far.*cursor "7"/);
+  // 很稀：前几轮没中，COUNT 升到 1000
+  let round = 0;
+  const sparse = fakeRedis((argv) => (argv[0] === "SCAN" ? arr([bulk(++round >= 4 ? "0" : String(round)), list(round === 4 ? ["rare:1"] : [])]) : undefined));
+  await (await setup(sparse)).run("redis_scan", { match: "rare:*" });
+  assert.deepEqual(sparse.commands.filter((c) => c[0] === "SCAN").map((c) => c[c.indexOf("COUNT") + 1]), ["100", "1000", "1000", "1000"]);
 });
 
 test("redis_scan：键名里有换行的写成转义，一行还是一个键", async () => {

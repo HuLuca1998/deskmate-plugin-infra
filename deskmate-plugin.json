@@ -517,7 +517,7 @@
           },
           "min_size": {
             "type": "string",
-            "description": "e.g. 100M, 1G, 500k"
+            "description": "e.g. 100M, 1G, 500k (the unit is required)"
           },
           "modified_within_minutes": {
             "type": "integer",
@@ -919,7 +919,7 @@
     {
       "name": "redis_scan",
       "title": "找键",
-      "description": "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns up to 200 keys. If the walk did not finish it returns a cursor: call again with it to continue (narrowing MATCH does not make one call scan further, Redis filters after scanning).",
+      "description": "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns about `limit` keys (a few more when the last round overshoots). If the walk did not finish it returns a cursor: call again with it to continue (narrowing MATCH does not make one call scan further, Redis filters after scanning).",
       "effect": "read",
       "inputSchema": {
         "type": "object",
@@ -947,7 +947,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 200,
-            "description": "Default 100"
+            "description": "Stop once about this many keys are found. Default 100"
           },
           "cursor": {
             "type": "string",

@@ -226,6 +226,7 @@ test("必填的参数写进 schema；超长的参数报错不截断；\"false\" 
   assert.match(scriptOf(s.calls[0] as string), /grep -nE -m 100 -- x/);
   await s.run("server_grep", { pattern: "x", path: "/var/log/a.log", ignore_case: true, fixed: true });
   assert.match(scriptOf(s.calls[1] as string), /grep -niF -m 100 -- x/);
+  assert.match((await s.run("server_find", { path: "/data", min_size: "100" })).text, /min_size needs a unit/);
   const p = await s.run("server_journal", { priority: "err; reboot" });
   assert.equal(p.isError, true);
   assert.match(p.text, /"priority" must be one of/);

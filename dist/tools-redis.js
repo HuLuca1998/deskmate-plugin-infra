@@ -38,6 +38,10 @@ const KEY_TYPES = [
     "hash",
     "stream"
 ];
+export function scanCount(need, found, scanned) {
+    const density = scanned > 0 ? found / scanned : 1;
+    return Math.min(1000, Math.max(10, Math.ceil(need / Math.max(density, need / 1000))));
+}
 const MAX_CLIENTS_LISTED = 2000;
 const str = (v)=>typeof v === "string" ? v : v === null ? "" : formatReply(v);
 const num = (v)=>typeof v === "number" ? v : undefined;
@@ -165,7 +169,7 @@ export function redisTools(env) {
         tool(env, {
             name: "redis_scan",
             title: "找键",
-            description: "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns up to 200 keys. If the walk did not finish it returns a cursor: call again with it to continue (narrowing MATCH does not make one call scan further, Redis filters after scanning).",
+            description: "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns about `limit` keys (a few more when the last round overshoots). If the walk did not finish it returns a cursor: call again with it to continue (narrowing MATCH does not make one call scan further, Redis filters after scanning).",
             effect: "read",
             inputSchema: {
                 type: "object",
@@ -183,7 +187,7 @@ export function redisTools(env) {
                         type: "integer",
                         minimum: 1,
                         maximum: 200,
-                        description: "Default 100"
+                        description: "Stop once about this many keys are found. Default 100"
                     },
                     cursor: {
                         type: "string",
@@ -203,14 +207,17 @@ export function redisTools(env) {
                 const found = new Set();
                 let cursor = start;
                 let rounds = 0;
+                let scanned = 0;
                 do {
+                    const count = scanCount(limit - found.size, found.size, scanned);
+                    scanned += count;
                     const argv = [
                         "SCAN",
                         cursor,
                         "MATCH",
                         match,
                         "COUNT",
-                        "1000",
+                        String(count),
                         ...type ? [
                             "TYPE",
                             type
@@ -233,7 +240,7 @@ export function redisTools(env) {
             const tail = cursor === "0" ? `(${keys.length} keys; scan complete)` : `(${keys.length} keys so far; the scan is NOT finished after ${rounds} rounds, so "no such key" cannot be concluded yet. Call again with cursor "${cursor}" to continue.)`;
             return {
                 conn: c,
-                text: `${keys.map(oneLine).join("\n")}\n${tail}`,
+                ...clip(`${keys.map(oneLine).join("\n")}\n${tail}`, OUT.max, "use a smaller limit or a narrower MATCH"),
                 truncated: cursor !== "0",
                 summary: `${match}${type ? ` (${type})` : ""}${start === "0" ? "" : ` @${start}`}`
             };

@@ -43,6 +43,15 @@ async function soft(r: RedisSession, argv: string[]): Promise<Reply> {
 const oneLine = (k: string) => (/[\x00-\x1f\x7f]/.test(k) ? JSON.stringify(k) : k);
 
 const KEY_TYPES = ["string", "list", "set", "zset", "hash", "stream"];
+
+/**
+ * 这一轮让 SCAN 看多少个槽。游标过了的键回不了头，所以扫到的都要回给 AI、不能截；那就得让最后一轮别超出太多：
+ * 照到目前为止的命中率估还要看多少个槽才凑够——一扫全是的时候只看还差的那么多，命中很稀时一轮看满 1000 个（扫得快）。
+ */
+export function scanCount(need: number, found: number, scanned: number): number {
+  const density = scanned > 0 ? found / scanned : 1;
+  return Math.min(1000, Math.max(10, Math.ceil(need / Math.max(density, need / 1000))));
+}
 /** 连着的客户端超过这么多就不拉 CLIENT LIST 了：几万个连接的清单会超过回复上限，把前面取到的都搭进去 */
 const MAX_CLIENTS_LISTED = 2000;
 
@@ -133,7 +142,7 @@ export function redisTools(env: Env): ToolSpec[] {
         name: "redis_scan",
         title: "找键",
         description:
-          "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns up to 200 keys. If the walk did not finish it returns a cursor: call again with it to continue (narrowing MATCH does not make one call scan further, Redis filters after scanning).",
+          "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns about `limit` keys (a few more when the last round overshoots). If the walk did not finish it returns a cursor: call again with it to continue (narrowing MATCH does not make one call scan further, Redis filters after scanning).",
         effect: "read",
         inputSchema: {
           type: "object",
@@ -141,7 +150,7 @@ export function redisTools(env: Env): ToolSpec[] {
             connection: CONN,
             match: { type: "string", description: "Glob, e.g. session:*  Default *" },
             type: { type: "string", enum: KEY_TYPES },
-            limit: { type: "integer", minimum: 1, maximum: 200, description: "Default 100" },
+            limit: { type: "integer", minimum: 1, maximum: 200, description: "Stop once about this many keys are found. Default 100" },
             cursor: { type: "string", description: "Continue a scan that did not finish: the cursor from the previous result. Default 0 (start)" },
           },
         },
@@ -158,8 +167,11 @@ export function redisTools(env: Env): ToolSpec[] {
           const found = new Set<string>();
           let cursor = start;
           let rounds = 0;
+          let scanned = 0;
           do {
-            const argv = ["SCAN", cursor, "MATCH", match, "COUNT", "1000", ...(type ? ["TYPE", type] : [])];
+            const count = scanCount(limit - found.size, found.size, scanned);
+            scanned += count;
+            const argv = ["SCAN", cursor, "MATCH", match, "COUNT", String(count), ...(type ? ["TYPE", type] : [])];
             const v = await r.must(argv);
             if (!Array.isArray(v)) throw new Error("unexpected SCAN reply");
             cursor = String(v[0]);
@@ -168,12 +180,12 @@ export function redisTools(env: Env): ToolSpec[] {
           } while (cursor !== "0" && found.size < limit && rounds < 50);
           return { keys: [...found], cursor, rounds };
         });
-        // 这一轮扫到的全给（可能比 limit 多一点）：游标已经过了它们，截掉就再也找不回来
+        // 扫到的全给（最后一轮可能让总数比 limit 多一点）：游标已经过了它们，截掉就再也找不回来
         const tail =
           cursor === "0"
             ? `(${keys.length} keys; scan complete)`
             : `(${keys.length} keys so far; the scan is NOT finished after ${rounds} rounds, so "no such key" cannot be concluded yet. Call again with cursor "${cursor}" to continue.)`;
-        return { conn: c, text: `${keys.map(oneLine).join("\n")}\n${tail}`, truncated: cursor !== "0", summary: `${match}${type ? ` (${type})` : ""}${start === "0" ? "" : ` @${start}`}` };
+        return { conn: c, ...clip(`${keys.map(oneLine).join("\n")}\n${tail}`, OUT.max, "use a smaller limit or a narrower MATCH"), truncated: cursor !== "0", summary: `${match}${type ? ` (${type})` : ""}${start === "0" ? "" : ` @${start}`}` };
       },
     ),
     tool(
