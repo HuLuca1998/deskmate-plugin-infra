@@ -24,7 +24,7 @@ export interface ConnView {
   database?: string;
   db?: number;
   via?: string;
-  tls?: "off" | "prefer" | "require";
+  tls?: "off" | "prefer" | "require" | "verify";
   updatedAt: number;
 }
 
@@ -128,6 +128,8 @@ export interface Field {
   list?: string;
 }
 
+const TLS_HINT = "「验证证书」要服务器的证书是本机信任的 CA 签的、名字对得上主机；自签证书选不验证的那一档";
+
 /** 每种连接的表单：名字、备注、模式在外面统一画 */
 export function fieldsFor(kind: Kind, servers: { id: string; name: string }[], selfId?: string): Field[] {
   const via: Field = {
@@ -153,7 +155,13 @@ export function fieldsFor(kind: Kind, servers: { id: string; name: string }[], s
       { key: "database", label: "库名", type: "text", mono: true, placeholder: "填了就只能查这个库", hint: "绑定一个库：SQL 里明写别的库会被拒绝" },
       { key: "user", label: "读账号", type: "text", required: true, mono: true, half: true },
       { key: "password", label: "读账号密码", type: "password", role: "read", half: true },
-      { key: "tls", label: "加密", type: "select", options: [["off", "不加密"], ["prefer", "服务器支持就加密"], ["require", "必须加密"]] },
+      {
+        key: "tls",
+        label: "加密",
+        type: "select",
+        options: [["off", "不加密"], ["prefer", "服务器支持就加密"], ["require", "必须加密（不验证证书）"], ["verify", "必须加密并验证证书"]],
+        hint: TLS_HINT,
+      },
       via,
       { key: "opUser", label: "操作账号", type: "text", mono: true, operate: true, placeholder: "不填用读账号", half: true },
       { key: "opPassword", label: "操作账号密码", type: "password", role: "op", operate: true, half: true },
@@ -162,7 +170,7 @@ export function fieldsFor(kind: Kind, servers: { id: string; name: string }[], s
     { key: "host", label: "主机", type: "text", required: true, mono: true, placeholder: "redis.internal 或 127.0.0.1", half: true },
     { key: "port", label: "端口", type: "number", placeholder: "6379", half: true },
     { key: "db", label: "库号", type: "number", placeholder: "0", half: true },
-    { key: "tls", label: "加密", type: "select", options: [["off", "不加密"], ["require", "TLS"]], half: true },
+    { key: "tls", label: "加密", type: "select", options: [["off", "不加密"], ["require", "TLS（不验证证书）"], ["verify", "TLS 并验证证书"]], half: true, hint: TLS_HINT },
     { key: "user", label: "ACL 用户", type: "text", mono: true, placeholder: "不填是 default", half: true },
     { key: "password", label: "密码", type: "password", role: "read", half: true },
     via,

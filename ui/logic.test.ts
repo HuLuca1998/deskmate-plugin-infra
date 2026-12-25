@@ -25,6 +25,17 @@ test("表单进出：数字转数字、空的不发、密码不进连接；只�
   assert.equal(draftOf(undefined, "mysql").tls, "prefer");
 });
 
+test("加密的选项：MySQL 四档、Redis 三档，都有「验证证书」；新建时的默认值不变", () => {
+  const opts = (kind: "mysql" | "redis") => fieldsFor(kind, []).find((x) => x.key === "tls")?.options?.map((o) => o[0]);
+  assert.deepEqual(opts("mysql"), ["off", "prefer", "require", "verify"]);
+  assert.deepEqual(opts("redis"), ["off", "require", "verify"]);
+  assert.match(fieldsFor("mysql", []).find((x) => x.key === "tls")?.hint ?? "", /验证证书/);
+  assert.equal(draftOf(undefined, "mysql").tls, "prefer");
+  assert.equal(draftOf(undefined, "redis").tls, undefined);
+  const out = connOf({ ...draftOf(conn({ kind: "redis", host: "r", tls: "verify" }), "redis") }, fieldsFor("redis", []));
+  assert.equal(out.tls, "verify");
+});
+
 test("名字、分组、转义、测试结果的一句话", () => {
   assert.equal(slugName("  Prod Web #1 "), "prod-web-1");
   assert.equal(slugName("--x"), "x");

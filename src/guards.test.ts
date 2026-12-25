@@ -293,7 +293,7 @@ test("MySQL 明文密码插件：加密了但证书没验过就不给（中间�
   const { scramble } = await import("./mysql.ts");
   const nonce = Buffer.alloc(20, 1);
   assert.throws(() => scramble("mysql_clear_password", "pw", nonce, false), /needs TLS/);
-  assert.throws(() => scramble("mysql_clear_password", "pw", nonce, true), /could not be verified/);
+  assert.throws(() => scramble("mysql_clear_password", "pw", nonce, true), /was not verified/);
   assert.deepEqual(scramble("mysql_clear_password", "pw", nonce, true, true), Buffer.from("pw\0"));
   // 挑战应答的插件不受影响
   assert.equal(scramble("mysql_native_password", "pw", nonce, false).length, 20);

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
-import tls from "node:tls";
 import { CAP, Cur, lenencInt, MAX_PACKET, MysqlError, PacketIO, readError } from "./mysql-wire.js";
+import { tlsUpgrade } from "./tls.js";
 export { MysqlError } from "./mysql-wire.js";
 const MORE_RESULTS = 0x0008;
 const CHARSET = 45;
@@ -29,7 +29,7 @@ export function scramble(plugin, password, nonce, secure, verified = false) {
     }
     if (plugin === "mysql_clear_password") {
         if (!secure) throw new Error("mysql_clear_password needs TLS; set the connection to encrypt");
-        if (!verified) throw new Error("the server asked for the password in clear text (mysql_clear_password), but its TLS certificate could not be verified, so it was not sent. Use a certificate from a trusted CA, or an account with a normal password plugin.");
+        if (!verified) throw new Error('the server asked for the password in clear text (mysql_clear_password), but its TLS certificate was not verified, so it was not sent. Set this connection\'s TLS to "verify" (the certificate must come from a CA this computer trusts and name this host), or use an account with a normal password plugin.');
         return Buffer.concat([
             pw,
             Buffer.from([
@@ -65,13 +65,15 @@ export class MysqlSession {
     connectionId;
     serverVersion;
     encrypted;
+    verified;
     io;
     broken = false;
-    constructor(io, connectionId, serverVersion, encrypted){
+    constructor(io, connectionId, serverVersion, encrypted, verified = false){
         this.io = io;
         this.connectionId = connectionId;
         this.serverVersion = serverVersion;
         this.encrypted = encrypted;
+        this.verified = verified;
     }
     async query(sql, limits) {
         if (this.broken) throw new Error("connection already closed");
@@ -240,7 +242,7 @@ async function handshake(io, o) {
     let flags = CAP.LONG_PASSWORD | CAP.LONG_FLAG | CAP.PROTOCOL_41 | CAP.TRANSACTIONS | CAP.SECURE_CONNECTION | CAP.MULTI_RESULTS | CAP.PLUGIN_AUTH | CAP.PLUGIN_AUTH_LENENC;
     if (o.database) flags |= CAP.CONNECT_WITH_DB;
     const serverTls = (caps & CAP.SSL) !== 0;
-    if (o.tls === "require" && !serverTls) throw new Error("the server does not support TLS, but the connection requires it");
+    if ((o.tls === "require" || o.tls === "verify") && !serverTls) throw new Error("the server does not support TLS, but the connection requires it");
     let secure = false;
     let verified = false;
     if (o.tls !== "off" && serverTls) {
@@ -252,24 +254,11 @@ async function handshake(io, o) {
         io.write(req);
         const seq = io.seq;
         io.detach();
-        const sock = tls.connect({
-            socket: o.stream,
-            rejectUnauthorized: false,
-            ...o.servername ? {
-                servername: o.servername
-            } : {}
-        });
-        const gone = ()=>sock.destroy(new Error("connection closed during the TLS handshake"));
-        o.stream.once("close", gone);
-        await new Promise((ok, fail)=>{
-            sock.once("secureConnect", ()=>ok());
-            sock.once("error", fail);
-        });
-        o.stream.off("close", gone);
-        io.attach(sock);
+        const up = await tlsUpgrade(o.stream, o.tls, o.host);
+        io.attach(up.sock);
         io.seq = seq;
         secure = true;
-        verified = sock.authorized;
+        verified = up.verified;
     }
     const auth = scramble(plugin, o.password, nonce, secure, verified);
     const head = Buffer.alloc(32);
@@ -299,7 +288,7 @@ async function handshake(io, o) {
     for(;;){
         const p = await io.read();
         const h = p[0];
-        if (h === 0x00) return new MysqlSession(io, connectionId, serverVersion, secure);
+        if (h === 0x00) return new MysqlSession(io, connectionId, serverVersion, secure, verified);
         if (h === 0xff) throw readError(p);
         if (h === 0xfe) {
             if (++switches > MAX_AUTH_SWITCHES) throw new Error("the server keeps asking to switch the authentication plugin; giving up");

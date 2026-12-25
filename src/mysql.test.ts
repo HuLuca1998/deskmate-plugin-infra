@@ -306,7 +306,7 @@ test("TLS 握上了但证书没验（自签）：服务器要明文密码不给�
     server.send(seq + 1, authSwitch("mysql_clear_password"));
     for (let p = await server.read(); p; p = await server.read()) seen.push(p.payload);
   });
-  await assert.rejects(mysqlConnect({ stream: a.client, user: "u", password: "hunter2-secret", tls: "require", servername: "db.test" }), /certificate could not be verified, so it was not sent/);
+  await assert.rejects(mysqlConnect({ stream: a.client, user: "u", password: "hunter2-secret", tls: "require", host: "db.test" }), /certificate was not verified, so it was not sent/);
   await tick();
   assert.ok(!Buffer.concat(a.seen).includes("hunter2-secret"), "明文密码交给了没验过的对面");
   // caching_sha2 说要完整认证：没验过证书就当没有 TLS，要公钥
@@ -322,7 +322,7 @@ test("TLS 握上了但证书没验（自签）：服务器要明文密码不给�
     seen.push(enc.payload);
     server.send(enc.seq + 1, ok());
   }, "caching_sha2_password");
-  const s = await mysqlConnect({ stream: b.client, user: "u", password: "hunter2-secret", tls: "require", servername: "db.test" });
+  const s = await mysqlConnect({ stream: b.client, user: "u", password: "hunter2-secret", tls: "require", host: "db.test" });
   assert.equal(s.encrypted, true);
   assert.ok(!Buffer.concat(b.seen).includes("hunter2-secret"));
   // 服务器不支持 TLS、连接却要求加密：不往下走

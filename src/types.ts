@@ -32,7 +32,11 @@ export interface ServerConn extends Base {
   opIdentityFile?: string;
 }
 
-export type Tls = "off" | "prefer" | "require";
+/**
+ * off 不加密；prefer 服务器支持就加密（只有 MySQL 有这一档）；require 必须加密、不验证证书；
+ * verify 必须加密并验证证书（本机信任的 CA 签的、名字对得上主机）
+ */
+export type Tls = "off" | "prefer" | "require" | "verify";
 
 export interface MysqlConn extends Base {
   kind: "mysql";

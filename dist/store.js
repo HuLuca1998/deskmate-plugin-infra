@@ -53,7 +53,8 @@ function port(v, fallback) {
     if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 65535) throw new InputError("端口要是 1–65535 的整数");
     return n;
 }
-const tlsOf = (v)=>v === "prefer" || v === "require" ? v : "off";
+const tlsOf = (v)=>v === "prefer" || v === "require" || v === "verify" ? v : "off";
+const redisTlsOf = (v)=>v === "verify" ? "verify" : v === "require" || v === "prefer" ? "require" : "off";
 const modeOf = (v)=>v === "operate" ? "operate" : "read";
 export function readConn(raw, base) {
     const r = rec(raw);
@@ -141,7 +142,7 @@ export function readConn(raw, base) {
         ...via ? {
             via
         } : {},
-        tls: r.tls === "require" || r.tls === "prefer" ? "require" : "off"
+        tls: redisTlsOf(r.tls)
     };
 }
 export class ConnStore {

@@ -2,7 +2,6 @@
  * 工具共用的部件：认来处（本项目勾了哪些连接）、按名字找连接、开连接、给 AI 的结果长什么样（adr-032 §6）。
  * 给 AI 看的话用英文，给主人看的（记录、页面）用中文。
  */
-import net from "node:net";
 import type { Audit } from "./audit.ts";
 import { HANDSHAKE_TIMEOUT_MS, type MysqlSession, mysqlConnect } from "./mysql.ts";
 import { type RedisSession, redisConnect } from "./redis.ts";
@@ -189,9 +188,6 @@ function stopOnAbort(env: Env, link: Link): Link {
 /** 握手的时限：经隧道的要把 ssh 自己连那台服务器的时间（ConnectTimeout 10 秒）也算进去 */
 const handshakeMs = (c: MysqlConn | RedisConn) => (c.via ? HANDSHAKE_TIMEOUT_MS + 10000 : HANDSHAKE_TIMEOUT_MS);
 
-/** TLS 的 SNI 只能是域名，IP 不给 */
-const serverName = (host: string) => (net.isIP(host) ? {} : { servername: host });
-
 async function withReason<T>(link: Link, p: Promise<T>): Promise<T> {
   try {
     return await p;
@@ -212,7 +208,7 @@ export async function openMysql(env: Env, c: MysqlConn, role: Role): Promise<Mys
       password: await env.store.password(c.id, op ? "op" : "read"),
       ...(c.database ? { database: c.database } : {}),
       tls: c.tls,
-      ...serverName(c.host),
+      host: c.host,
       timeoutMs: handshakeMs(c),
     }),
   );
@@ -229,8 +225,8 @@ export async function openRedis(env: Env, c: RedisConn, role: Role): Promise<Red
       ...(user ? { user } : {}),
       password: await env.store.password(c.id, op ? "op" : "read"),
       db: c.db,
-      tls: c.tls !== "off",
-      ...serverName(c.host),
+      tls: c.tls,
+      host: c.host,
       timeoutMs: handshakeMs(c),
     }),
   );

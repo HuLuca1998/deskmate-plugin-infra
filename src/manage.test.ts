@@ -53,7 +53,7 @@ test("三种连接都能加：默认只读、字段照页面那套校验、via �
   assert.ok(!failed(db), text(db));
   assert.match(text(db), /via box/);
   assert.match(text(db), /read \+ op/);
-  const cache = await call("infra_add", { kind: "redis", name: "cache", host: "10.0.0.9", db: 2, password: "pw-redis" });
+  const cache = await call("infra_add", { kind: "redis", name: "cache", host: "10.0.0.9", db: 2, password: "pw-redis", tls: "verify" });
   assert.ok(!failed(cache), text(cache));
   const conns = h.data.connections as Record<string, unknown>[];
   assert.equal(conns.length, 3);
@@ -61,6 +61,11 @@ test("三种连接都能加：默认只读、字段照页面那套校验、via �
   assert.equal(conns.find((c) => c.name === "orders")?.via, idOf(h, "box"));
   assert.equal(conns.find((c) => c.name === "orders")?.port, 3306);
   assert.equal(conns.find((c) => c.name === "cache")?.db, 2);
+  // 加密的档位：验证证书那一档存得进去；工具的参数枚举里有它
+  assert.equal(conns.find((c) => c.name === "cache")?.tls, "verify");
+  assert.equal(conns.find((c) => c.name === "orders")?.tls, "prefer");
+  const add = (JSON.parse(fs.readFileSync(new URL("../deskmate-plugin.json", import.meta.url), "utf8")).tools as { name: string; inputSchema: { properties: Record<string, { enum?: string[] }> } }[]).find((t) => t.name === "infra_add");
+  assert.deepEqual(add?.inputSchema.properties.tls?.enum, ["off", "prefer", "require", "verify"]);
   assert.equal(h.secrets.get(`pw.${idOf(h, "orders")}.op`), "pw-op-1");
   // 和页面一样：报资源、推 infra.changed
   assert.equal(h.provided.at(-1)?.length, 3);

@@ -7,8 +7,8 @@
  */
 import crypto from "node:crypto";
 import type { Duplex } from "node:stream";
-import tls from "node:tls";
 import { CAP, Cur, lenencInt, MAX_PACKET, MysqlError, PacketIO, readError } from "./mysql-wire.ts";
+import { tlsUpgrade } from "./tls.ts";
 import type { Tls } from "./types.ts";
 
 export { MysqlError } from "./mysql-wire.ts";
@@ -59,7 +59,7 @@ export function scramble(plugin: string, password: string, nonce: Buffer, secure
     if (!secure) throw new Error("mysql_clear_password needs TLS; set the connection to encrypt");
     if (!verified)
       throw new Error(
-        "the server asked for the password in clear text (mysql_clear_password), but its TLS certificate could not be verified, so it was not sent. Use a certificate from a trusted CA, or an account with a normal password plugin.",
+        'the server asked for the password in clear text (mysql_clear_password), but its TLS certificate was not verified, so it was not sent. Set this connection\'s TLS to "verify" (the certificate must come from a CA this computer trusts and name this host), or use an account with a normal password plugin.',
       );
     return Buffer.concat([pw, Buffer.from([0])]);
   }
@@ -95,7 +95,8 @@ export interface ConnectOptions {
   password: string;
   database?: string;
   tls: Tls;
-  servername?: string;
+  /** 连接里填的主机：TLS 的 SNI 用它（是域名时），verify 这一档拿它对证书上的名字 */
+  host?: string;
   /** 握手 + 认证的时限（毫秒），默认 HANDSHAKE_TIMEOUT_MS */
   timeoutMs?: number;
 }
@@ -120,14 +121,17 @@ export class MysqlSession {
   readonly connectionId: number;
   readonly serverVersion: string;
   readonly encrypted: boolean;
+  /** 加密了，并且证书验过了（只有 verify 这一档） */
+  readonly verified: boolean;
   private readonly io: PacketIO;
   private broken = false;
 
-  constructor(io: PacketIO, connectionId: number, serverVersion: string, encrypted: boolean) {
+  constructor(io: PacketIO, connectionId: number, serverVersion: string, encrypted: boolean, verified = false) {
     this.io = io;
     this.connectionId = connectionId;
     this.serverVersion = serverVersion;
     this.encrypted = encrypted;
+    this.verified = verified;
   }
 
   /** 发一条语句，读完它的全部结果集；读满限额就丢掉这条连接（调用方另起一条 KILL QUERY） */
@@ -286,7 +290,7 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
     CAP.MULTI_RESULTS | CAP.PLUGIN_AUTH | CAP.PLUGIN_AUTH_LENENC;
   if (o.database) flags |= CAP.CONNECT_WITH_DB;
   const serverTls = (caps & CAP.SSL) !== 0;
-  if (o.tls === "require" && !serverTls) throw new Error("the server does not support TLS, but the connection requires it");
+  if ((o.tls === "require" || o.tls === "verify") && !serverTls) throw new Error("the server does not support TLS, but the connection requires it");
   let secure = false;
   let verified = false;
   if (o.tls !== "off" && serverTls) {
@@ -298,20 +302,13 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
     io.write(req);
     const seq = io.seq;
     io.detach();
-    // MySQL 自动生成的证书是自签的：和 mysql 客户端的 --ssl-mode=REQUIRED 一样只加密、不验证 CA
-    const sock = tls.connect({ socket: o.stream, rejectUnauthorized: false, ...(o.servername ? { servername: o.servername } : {}) });
-    // 这一段 io 不在听：流要是先断了，得有人把等着的握手叫醒
-    const gone = () => sock.destroy(new Error("connection closed during the TLS handshake"));
-    o.stream.once("close", gone);
-    await new Promise<void>((ok, fail) => {
-      sock.once("secureConnect", () => ok());
-      sock.once("error", fail);
-    });
-    o.stream.off("close", gone);
-    io.attach(sock);
+    // prefer / require 只加密（MySQL 自动生成的证书是自签的，同 mysql 客户端的 --ssl-mode=REQUIRED）；verify 还验证书，验不过就停在这里
+    const up = await tlsUpgrade(o.stream, o.tls, o.host);
+    io.attach(up.sock);
     io.seq = seq;
     secure = true;
-    verified = sock.authorized;
+    // 证书碰巧验得过不算数：只有主人选了 verify 这一档，才当对面确实是那台服务器
+    verified = up.verified;
   }
 
   const auth = scramble(plugin, o.password, nonce, secure, verified);
@@ -336,7 +333,7 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
   for (;;) {
     const p = await io.read();
     const h = p[0];
-    if (h === 0x00) return new MysqlSession(io, connectionId, serverVersion, secure);
+    if (h === 0x00) return new MysqlSession(io, connectionId, serverVersion, secure, verified);
     if (h === 0xff) throw readError(p);
     if (h === 0xfe) {
       // 换认证插件：带新的 nonce。正常最多一次；一直让换的不是正经服务器

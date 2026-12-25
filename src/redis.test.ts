@@ -139,7 +139,7 @@ test("连接：带账号密码先 AUTH，再探一下、选库；密码不对、
       seen.push(argv);
       return handler(argv);
     });
-    return { seen, client, done: redisConnect({ stream: client, password: o.password ?? "", db: o.db ?? 0, tls: false, timeoutMs: o.timeoutMs ?? 2000, ...(o.user ? { user: o.user } : {}) }) };
+    return { seen, client, done: redisConnect({ stream: client, password: o.password ?? "", db: o.db ?? 0, tls: "off", timeoutMs: o.timeoutMs ?? 2000, ...(o.user ? { user: o.user } : {}) }) };
   };
   const fine = (argv: string[]) => (argv[0] === "PING" ? PONG : OK);
   const a = open(fine, { user: "ro", password: "pw", db: 3 });

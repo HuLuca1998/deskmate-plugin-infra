@@ -84,7 +84,9 @@ function port(v: unknown, fallback?: number): number | undefined {
   return n;
 }
 
-const tlsOf = (v: unknown): Tls => (v === "prefer" || v === "require" ? v : "off");
+const tlsOf = (v: unknown): Tls => (v === "prefer" || v === "require" || v === "verify" ? v : "off");
+/** Redis 没有「服务器支持就加密」这一档（握手里看不出来）：prefer 按 require 算 */
+const redisTlsOf = (v: unknown): Tls => (v === "verify" ? "verify" : v === "require" || v === "prefer" ? "require" : "off");
 const modeOf = (v: unknown): Mode => (v === "operate" ? "operate" : "read");
 
 /** 读一条存盘的或页面发来的连接；坏了抛 InputError */
@@ -152,7 +154,7 @@ export function readConn(raw: unknown, base: { id: string; createdAt: number; no
     ...(user ? { user } : {}),
     ...(opUser ? { opUser } : {}),
     ...(via ? { via } : {}),
-    tls: r.tls === "require" || r.tls === "prefer" ? "require" : "off",
+    tls: redisTlsOf(r.tls),
   };
 }
 

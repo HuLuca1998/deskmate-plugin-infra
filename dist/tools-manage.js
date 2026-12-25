@@ -119,9 +119,10 @@ const PROPS = {
         enum: [
             "off",
             "prefer",
-            "require"
+            "require",
+            "verify"
         ],
-        description: "mysql / redis only. Default off. Redis treats prefer as require."
+        description: "mysql / redis only. off (default): no TLS. prefer: encrypt if the server offers it (mysql; Redis treats it as require). require: encrypt, certificate NOT verified (fine for self-signed). verify: encrypt and verify the certificate against this computer's trusted CAs and the host name; the connection fails if that does not hold."
     },
     password: {
         type: "string",

@@ -69,7 +69,7 @@ async function probeServer(env: Env, c: ServerConn, facts: string[], warnings: s
   if (c.mode === "operate" && (c.opUser || c.opIdentityFile)) await serverFacts(env, c, "op", "操作账号", facts, warnings);
 }
 
-async function mysqlGrants(env: Env, c: MysqlConn, role: Role): Promise<{ user: string; version: string; grants: string[]; tls: boolean }> {
+async function mysqlGrants(env: Env, c: MysqlConn, role: Role): Promise<{ user: string; version: string; grants: string[]; tls: boolean; verified: boolean }> {
   const s = await openMysql(env, c, role);
   try {
     const lim = { maxRows: 50, maxCell: 4000, maxBytes: 64 * 1024 };
@@ -80,6 +80,7 @@ async function mysqlGrants(env: Env, c: MysqlConn, role: Role): Promise<{ user: 
       version: String(who?.rows[0]?.[1] ?? s.serverVersion),
       grants: (g?.rows ?? []).map((r) => String(r[0] ?? "")),
       tls: s.encrypted,
+      verified: s.verified,
     };
   } finally {
     await s.close();
@@ -88,7 +89,7 @@ async function mysqlGrants(env: Env, c: MysqlConn, role: Role): Promise<{ user: 
 
 async function probeMysql(env: Env, c: MysqlConn, facts: string[], warnings: string[]) {
   const r = await mysqlGrants(env, c, "read");
-  facts.push(`MySQL ${r.version}，读账号 ${r.user}${r.tls ? "，已加密" : "，未加密"}${c.via ? "，经 SSH 隧道" : ""}`);
+  facts.push(`MySQL ${r.version}，读账号 ${r.user}${r.tls ? (r.verified ? "，已加密（证书验证过）" : "，已加密（没验证证书）") : "，未加密"}${c.via ? "，经 SSH 隧道" : ""}`);
   for (const g of r.grants.slice(0, 8)) facts.push(`  ${g}`);
   const writes = r.grants.filter((g) => !/^GRANT USAGE ON/i.test(g) && WRITE_GRANTS.test(g.replace(/ ON .*/i, "")));
   if (writes.length) warnings.push("读账号有写权限：只读靠的是插件的闸门（只读事务 + 语句白名单），建议换成只有 SELECT, SHOW VIEW, PROCESS 的账号");

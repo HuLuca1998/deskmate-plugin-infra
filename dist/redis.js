@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import tls from "node:tls";
+import { tlsUpgrade } from "./tls.js";
 export class RedisError extends Error {
 }
 export const MAX_REPLY = 8 * 1024 * 1024;
@@ -209,23 +209,7 @@ export async function redisConnect(o) {
         timer = setTimeout(()=>fail(new Error(`the port answered, but Redis did not reply within ${Math.round(ms / 100) / 10}s. Is it really Redis on that port, and does it expect TLS (or not)?`)), ms);
     });
     const hello = async ()=>{
-        if (o.tls) {
-            const s = tls.connect({
-                socket: o.stream,
-                rejectUnauthorized: false,
-                ...o.servername ? {
-                    servername: o.servername
-                } : {}
-            });
-            current = s;
-            const gone = ()=>s.destroy(new Error("connection closed during the TLS handshake"));
-            o.stream.once("close", gone);
-            await new Promise((ok, fail)=>{
-                s.once("secureConnect", ()=>ok());
-                s.once("error", fail);
-            });
-            o.stream.off("close", gone);
-        }
+        if (o.tls !== "off") current = (await tlsUpgrade(o.stream, o.tls, o.host)).sock;
         const r = new RedisSession(current);
         if (o.password || o.user) {
             const auth = await r.call(o.user ? [

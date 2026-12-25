@@ -73,6 +73,7 @@ export function groupByKind(list) {
             items: list.filter((c)=>c.kind === kind).sort((a, b)=>a.name.localeCompare(b.name))
         })).filter((g)=>g.items.length > 0);
 }
+const TLS_HINT = "「验证证书」要服务器的证书是本机信任的 CA 签的、名字对得上主机；自签证书选不验证的那一档";
 export function fieldsFor(kind, servers, selfId) {
     const via = {
         key: "via",
@@ -196,9 +197,14 @@ export function fieldsFor(kind, servers, selfId) {
                 ],
                 [
                     "require",
-                    "必须加密"
+                    "必须加密（不验证证书）"
+                ],
+                [
+                    "verify",
+                    "必须加密并验证证书"
                 ]
-            ]
+            ],
+            hint: TLS_HINT
         },
         via,
         {
@@ -254,10 +260,15 @@ export function fieldsFor(kind, servers, selfId) {
                 ],
                 [
                     "require",
-                    "TLS"
+                    "TLS（不验证证书）"
+                ],
+                [
+                    "verify",
+                    "TLS 并验证证书"
                 ]
             ],
-            half: true
+            half: true,
+            hint: TLS_HINT
         },
         {
             key: "user",

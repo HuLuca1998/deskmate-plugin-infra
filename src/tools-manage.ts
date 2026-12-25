@@ -69,7 +69,12 @@ const PROPS: Record<string, Record<string, unknown>> = {
     type: "string",
     description: "mysql / redis only: name of a server connection in this project to tunnel through (ssh -W). Empty string removes the tunnel.",
   },
-  tls: { type: "string", enum: ["off", "prefer", "require"], description: "mysql / redis only. Default off. Redis treats prefer as require." },
+  tls: {
+    type: "string",
+    enum: ["off", "prefer", "require", "verify"],
+    description:
+      "mysql / redis only. off (default): no TLS. prefer: encrypt if the server offers it (mysql; Redis treats it as require). require: encrypt, certificate NOT verified (fine for self-signed). verify: encrypt and verify the certificate against this computer's trusted CAs and the host name; the connection fails if that does not hold.",
+  },
   password: {
     type: "string",
     description:

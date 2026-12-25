@@ -4,7 +4,8 @@
  */
 import { isUtf8 } from "node:buffer";
 import type { Duplex } from "node:stream";
-import tls from "node:tls";
+import { tlsUpgrade } from "./tls.ts";
+import type { Tls } from "./types.ts";
 
 export class RedisError extends Error {}
 
@@ -124,8 +125,10 @@ export interface RedisConnectOptions {
   user?: string;
   password: string;
   db: number;
-  tls: boolean;
-  servername?: string;
+  /** off 不加密；require（prefer 同它）只加密；verify 加密并验证证书 */
+  tls: Tls;
+  /** 连接里填的主机：SNI 用它（是域名时），verify 拿它对证书上的名字 */
+  host?: string;
   /** TLS + 认证的时限（毫秒），默认 REDIS_HANDSHAKE_TIMEOUT_MS */
   timeoutMs?: number;
 }
@@ -236,18 +239,8 @@ export async function redisConnect(o: RedisConnectOptions): Promise<RedisSession
     );
   });
   const hello = async (): Promise<RedisSession> => {
-    if (o.tls) {
-      // 自建的 Redis 证书多是自签：只加密、不验证 CA（和 MySQL 那边一致）
-      const s = tls.connect({ socket: o.stream, rejectUnauthorized: false, ...(o.servername ? { servername: o.servername } : {}) });
-      current = s;
-      const gone = () => s.destroy(new Error("connection closed during the TLS handshake"));
-      o.stream.once("close", gone);
-      await new Promise<void>((ok, fail) => {
-        s.once("secureConnect", () => ok());
-        s.once("error", fail);
-      });
-      o.stream.off("close", gone);
-    }
+    // require 只加密（自建的 Redis 证书多是自签）；verify 还验证书，验不过就停在这里，AUTH 不发
+    if (o.tls !== "off") current = (await tlsUpgrade(o.stream, o.tls, o.host)).sock;
     const r = new RedisSession(current);
     if (o.password || o.user) {
       const auth = await r.call(o.user ? ["AUTH", o.user, o.password] : ["AUTH", o.password]);
