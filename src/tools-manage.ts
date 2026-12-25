@@ -1,12 +1,14 @@
 /**
  * 给 agent 管连接的工具（product.md 第 151 条）：替主人添加、修改、删除、测试服务器 / MySQL / Redis 连接。
  * 走和插件页同一套存储和校验（store.ts 的 readConn / save / remove，probe.ts），边界照第 148 条：
- * - 这几个都不在 freeTools，每次问主人；修改和删除在 alwaysAsk，永远每次问（改了地址，存着的密码会交到别处去）；
+ * - 这几个都不在 freeTools，要问主人；修改和删除在 alwaysAsk，永远每次问（改了地址，存着的密码会交到别处去），
+ *   添加和测试主人可以点「总是允许」；
  * - agent 加的连接一律只读，「可操作」谁也不能经工具打开或改动，只由主人在插件页里开；
  * - 密码只进 ctx.secrets，结果、错误、调用记录里都不出现（记录里的参数由 kit.ts 打码）；
  * - 改、删、测只认本项目勾了的连接；新加的还没给任何项目勾，结果里说清楚要主人去勾。
  */
 import { addressOf, type Env, NO_CONNECTIONS, type ToolSpec, table, tool, visible } from "./kit.ts";
+import { readConn } from "./store.ts";
 import { probe } from "./probe.ts";
 import { sshConfigHosts } from "./ssh.ts";
 import type { Role } from "./store.ts";
@@ -38,6 +40,9 @@ const MODE_KEYS = ["mode", "operate", "operate_mode", "read_only", "readonly"];
 const MODE_REFUSED =
   "Agents cannot switch a connection to operate mode or change its mode: only the owner can, in the Servers & Data page. Connections added by agents are read-only.";
 
+/** 连接改了但没报给宿主（项目设置里的资源清单还是旧的）：让 agent 知道，别以为主人马上能勾 */
+const NOT_REPORTED = "\n(Note: the change is saved, but reporting the updated list to Deskmate failed, so Project settings may still show the old list. It is reported again the next time the owner opens the Servers & Data page.)";
+
 const CONN_NAME = { type: "string", description: "Name of an existing connection in this project (see infra_list)." };
 
 /** 字段说明：一份给 add、一份给 update 用 */
@@ -50,7 +55,7 @@ const PROPS: Record<string, Record<string, unknown>> = {
   host: {
     type: "string",
     description:
-      "server: hostname, IP, or a Host alias from the owner's ~/.ssh/config (then that entry's HostName, User, Port, IdentityFile and ProxyJump/jump hosts apply; infra_list shows the aliases). mysql / redis: host as seen from this computer, or from the 'via' server when tunnelling (often 127.0.0.1).",
+      "server: hostname, IP, or a Host alias from the owner's ~/.ssh/config (then that entry's HostName, User, Port, IdentityFile and ProxyJump/jump hosts apply; an infra_add that fails for a server lists the aliases). mysql / redis: host as seen from this computer, or from the 'via' server when tunnelling (often 127.0.0.1).",
   },
   port: { type: "integer", minimum: 1, maximum: 65535, description: "Default: server 22 (or ~/.ssh/config), mysql 3306, redis 6379." },
   user: {
@@ -147,7 +152,8 @@ async function describe(env: Env, o: Origin, c: Conn): Promise<string> {
 }
 
 export function manageTools(env: Env): ToolSpec[] {
-  const changed = () => env.changed?.() ?? Promise.resolve();
+  /** 报给宿主、告诉插件页；回报没报上 */
+  const changed = async (): Promise<boolean> => (await env.changed?.()) !== false;
   const props = (keys: string[]) => Object.fromEntries(keys.map((k) => [k, PROPS[k]]));
   const all = Object.keys(PROPS);
 
@@ -157,7 +163,7 @@ export function manageTools(env: Env): ToolSpec[] {
       name: "infra_add",
       title: "添加连接",
       description:
-        "Add a server (SSH), MySQL or Redis connection for the owner (the owner approves every call). Required: kind, name, host; mysql also needs user. Fields by kind — server: host, port, user, identity_file, op_user, op_identity_file; mysql: host, port, user, password, database, op_user, op_password, via, tls; redis: host, port, db, user, password, op_user, op_password, via, tls. New connections are always read-only; only the owner can enable operate mode. The new connection is not usable until the owner checks it for a project in Project settings → Resources. Passwords go to the keychain and are never shown back.",
+        "Add a server (SSH), MySQL or Redis connection for the owner (the owner is asked, unless they chose to always allow this tool). Required: kind, name, host; mysql also needs user. Fields by kind — server: host, port, user, identity_file, op_user, op_identity_file; mysql: host, port, user, password, database, op_user, op_password, via, tls; redis: host, port, db, user, password, op_user, op_password, via, tls. New connections are always read-only; only the owner can enable operate mode. The new connection is not usable until the owner checks it for a project in Project settings → Resources. Passwords go to the keychain and are never shown back.",
       effect: "local",
       inputSchema: {
         type: "object",
@@ -169,12 +175,19 @@ export function manageTools(env: Env): ToolSpec[] {
     async (a, o) => {
       const kind = a.kind;
       if (kind !== "server" && kind !== "mysql" && kind !== "redis") throw new InputError('"kind" must be server, mysql or redis');
-      const { conn, passwords } = readFields(a, kind, ["kind"]);
-      const via = viaId(env, o, a.via);
-      const c = await env.store.save({ ...conn, kind, mode: "read", disabled: false, ...(via ? { via } : {}) }, passwords);
-      await changed();
+      let c: Conn;
+      try {
+        const { conn, passwords } = readFields(a, kind, ["kind"]);
+        const via = viaId(env, o, a.via);
+        c = await env.store.save({ ...conn, kind, mode: "read", disabled: false, ...(via ? { via } : {}) }, passwords);
+      } catch (e) {
+        // 加服务器没加成：顺带告诉它 ~/.ssh/config 里有哪些别名能直接当 host（这个工具是主人点了头才跑的）
+        if (kind === "server" && e instanceof InputError) throw new InputError(e.message + sshAliasLine());
+        throw e;
+      }
+      const reported = await changed();
       return {
-        text: `Added ${KIND_LABEL[c.kind]} connection "${c.name}" (read-only).\n${await describe(env, o, c)}\nIt is not available to any project yet: ask the owner to check it for this project in Project settings → 资源 (Resources). Until then the infra tools here cannot see it. Operate mode can only be turned on by the owner in the Servers & Data page.`,
+        text: `Added ${KIND_LABEL[c.kind]} connection "${c.name}" (read-only).\n${await describe(env, o, c)}\nIt is not available to any project yet: ask the owner to check it for this project in Project settings → 资源 (Resources). Until then the infra tools here cannot see it. Operate mode can only be turned on by the owner in the Servers & Data page.${reported ? "" : NOT_REPORTED}`,
         summary: `add ${c.kind} ${c.name}`,
       };
     },
@@ -212,10 +225,11 @@ export function manageTools(env: Env): ToolSpec[] {
         if (via) next.via = via;
         else delete next.via;
       }
-      // 密码是存给原来那个地址和账号的：agent 把连接改指别处时，没重新给的那份密码不跟着走，清掉等主人重填
-      const moved = (["host", "port", "via", "tls", "user", "opUser"] as const).filter(
-        (k) => (next as Record<string, unknown>)[k] !== (before as Record<string, unknown>)[k],
-      );
+      // 密码是存给原来那个地址和账号的：agent 把连接改指别处时，没重新给的那份密码不跟着走，清掉等主人重填。
+      // 比的是规整过的值：把原来的值照抄一遍（port 写成 "3306"、host 前后带空格）不算改
+      const after = readConn(next, { id: before.id, createdAt: before.createdAt, now: before.updatedAt }) as unknown as Record<string, unknown>;
+      const was = before as unknown as Record<string, unknown>;
+      const moved = (["host", "port", "via", "tls", "user", "opUser"] as const).filter((k) => after[k] !== was[k]);
       const cleared: string[] = [];
       if (before.kind !== "server" && moved.length > 0) {
         const opOnly = moved.every((k) => k === "opUser");
@@ -227,11 +241,11 @@ export function manageTools(env: Env): ToolSpec[] {
         }
       }
       const c = await env.store.save(next, passwords);
-      await changed();
+      const reported = await changed();
       const note = cleared.length
         ? `\nBecause ${moved.join(", ")} changed, the stored ${cleared.join(" and ")} was removed; the owner (or you, with their say) must give it again.`
         : "";
-      return { conn: c, text: `Updated "${c.name}".${note}\n${await describe(env, o, c)}`, summary: `update ${c.name}` };
+      return { conn: c, text: `Updated "${c.name}".${note}\n${await describe(env, o, c)}${reported ? "" : NOT_REPORTED}`, summary: `update ${c.name}` };
     },
   );
 
@@ -258,8 +272,8 @@ export function manageTools(env: Env): ToolSpec[] {
         );
       }
       await env.store.remove(c.id);
-      await changed();
-      return { text: `Deleted ${KIND_LABEL[c.kind]} connection "${c.name}" and its stored passwords.`, summary: `remove ${c.kind} ${c.name}` };
+      const reported = await changed();
+      return { text: `Deleted ${KIND_LABEL[c.kind]} connection "${c.name}" and its stored passwords.${reported ? "" : NOT_REPORTED}`, summary: `remove ${c.kind} ${c.name}` };
     },
   );
 
@@ -269,7 +283,7 @@ export function manageTools(env: Env): ToolSpec[] {
       name: "infra_test",
       title: "测试连接",
       description:
-        "Connect once to a connection this project can use and report what the account can do (same check as the owner's Test button): reachability, server version, the account's grants / ACL / docker and sudo access, and warnings such as a read account that can write. Changes nothing.",
+        "Connect once to a connection this project can use and report what the account can do (same check as the owner's Test button): reachability, server version, the account's grants / ACL / docker and sudo access, and warnings such as a read account that can write. It changes no data; on a server it tries sudo -n once (that may show in the auth log), on Redis it sends a few write commands that do nothing on a key that does not exist.",
       effect: "read",
       inputSchema: { type: "object", properties: { connection: CONN_NAME }, required: ["connection"], additionalProperties: false },
     },
@@ -289,7 +303,7 @@ export function manageTools(env: Env): ToolSpec[] {
   return [add, update, remove, test];
 }
 
-/** infra_list 末尾的一行：~/.ssh/config 里能直接当 host 用的别名 */
+/** infra_add 加服务器没加成时附的一行：~/.ssh/config 里能直接当 host 用的别名 */
 export function sshAliasLine(): string {
   const hosts = sshConfigHosts();
   return hosts.length ? `\n\n~/.ssh/config hosts usable as "host" for infra_add: ${hosts.slice(0, 50).join(", ")}` : "";

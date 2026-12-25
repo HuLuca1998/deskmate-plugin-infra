@@ -1,7 +1,7 @@
 import { dbTools } from "./tools-db.js";
 import { addressOf, NO_CONNECTIONS, table, tool, visible } from "./kit.js";
 import { redisTools } from "./tools-redis.js";
-import { manageTools, sshAliasLine } from "./tools-manage.js";
+import { manageTools } from "./tools-manage.js";
 import { serverTools } from "./tools-server.js";
 import { KIND_LABEL } from "./types.js";
 export { addressOf } from "./kit.js";
@@ -19,7 +19,7 @@ export function allTools(env) {
         const all = env.store.list();
         const mine = visible(env, o);
         if (!mine.length) return {
-            text: NO_CONNECTIONS + sshAliasLine()
+            text: NO_CONNECTIONS
         };
         return {
             text: table([
@@ -34,7 +34,7 @@ export function allTools(env) {
                     c.disabled ? "disabled" : c.mode === "operate" ? "operate" : "read-only",
                     addressOf(c, all),
                     c.note
-                ])) + sshAliasLine(),
+                ])),
             summary: `${mine.length} connections`
         };
     });

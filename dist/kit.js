@@ -8,12 +8,18 @@ export function addressOf(c, all) {
     const where = `${c.host}:${c.port}${c.kind === "mysql" ? c.database ? `/${c.database}` : "" : `/${c.db}`}`;
     return via ? `${where} via ${via}` : where;
 }
-const SECRET_KEY = /pass(word|phrase)?|secret|token/i;
-export function redact(args) {
-    return Object.fromEntries(Object.entries(args).map(([k, v])=>[
+const SECRET_KEY = /pass(word|phrase)?|pwd|secret|token/i;
+export function redact(args, known) {
+    return Object.fromEntries(Object.entries(args).map(([k, v])=>{
+        if (known && !known.has(k)) return [
+            k,
+            "(not a parameter of this tool; value not recorded)"
+        ];
+        return [
             k,
             SECRET_KEY.test(k) && v !== undefined && v !== null && v !== "" ? "***" : v
-        ]));
+        ];
+    }));
 }
 export const OUT = {
     default: 32 * 1024,
@@ -125,6 +131,7 @@ export async function linkTo(env, c) {
     if (!c.via) return stopOnAbort(env, await env.tcp(c.host, c.port));
     const via = env.store.get(c.via);
     if (!via || via.kind !== "server") throw new InputError(`Connection "${c.name}" goes through a server that no longer exists.`);
+    if (via.disabled) throw new InputError(`Connection "${c.name}" goes through a server connection the owner has disabled.`);
     return stopOnAbort(env, env.tunnel(sshTarget(via, "read"), c.host, c.port));
 }
 function stopOnAbort(env, link) {
@@ -181,25 +188,55 @@ export async function openRedis(env, c, role) {
     }));
 }
 export function tool(env, spec, work) {
+    const known = new Set(Object.keys(spec.inputSchema.properties ?? {}));
     return {
         ...spec,
         async run (args, call) {
             const o = originOf(call);
             const at = Date.now();
-            let conn;
-            let summary = "";
+            const id = env.audit.newId(at);
+            const named = typeof args.connection === "string" ? env.store.byName(args.connection) : undefined;
+            const mine = named && o.resources.includes(named.id) ? named : undefined;
+            const base = {
+                id,
+                at,
+                tool: spec.name,
+                ...o.session ? {
+                    session: o.session
+                } : {},
+                ...o.project ? {
+                    project: o.project
+                } : {},
+                args: redact(args, known)
+            };
+            const connOf = (c)=>c ? {
+                    conn: c.id,
+                    connName: c.name
+                } : {};
+            if (spec.effect !== "read") env.audit.write({
+                ...base,
+                ...connOf(mine),
+                summary: summarize(args).slice(0, 300),
+                ok: false,
+                pending: true,
+                ms: 0,
+                size: 0,
+                truncated: false,
+                output: ""
+            });
             try {
                 const r = await work(args, o);
-                conn = r.conn;
-                summary = r.summary ?? "";
-                const head = conn ? `[${conn.name} · ${Date.now() - at}ms${r.truncated ? " · truncated" : ""}]\n` : "";
+                const head = r.conn ? `[${r.conn.name} · ${Date.now() - at}ms${r.truncated ? " · truncated" : ""}]\n` : "";
                 const text = head + r.text;
-                log(env, spec.name, args, o, at, {
+                env.audit.write({
+                    ...base,
+                    ...connOf(r.conn),
+                    summary: (r.summary || summarize(args)).slice(0, 300),
                     ok: true,
-                    conn,
-                    summary,
-                    text,
-                    truncated: !!r.truncated
+                    ms: Date.now() - at,
+                    size: text.length,
+                    truncated: !!r.truncated,
+                    output: text
                 });
                 return {
                     content: [
@@ -211,14 +248,17 @@ export function tool(env, spec, work) {
                 };
             } catch (e) {
                 const msg = e instanceof Error ? e.message : String(e);
-                const named = typeof args.connection === "string" ? env.store.byName(args.connection) : undefined;
-                const c = e instanceof Refused && e.conn ? e.conn : named && o.resources.includes(named.id) ? named : undefined;
-                log(env, spec.name, args, o, at, {
+                const c = e instanceof Refused && e.conn ? e.conn : mine;
+                env.audit.write({
+                    ...base,
+                    ...connOf(c),
+                    summary: summarize(args).slice(0, 300),
                     ok: false,
-                    conn: c,
-                    summary,
-                    text: msg,
-                    truncated: false
+                    error: msg.slice(0, 500),
+                    ms: Date.now() - at,
+                    size: msg.length,
+                    truncated: false,
+                    output: msg
                 });
                 return {
                     content: [
@@ -232,33 +272,6 @@ export function tool(env, spec, work) {
             }
         }
     };
-}
-function log(env, tool, args, o, at, r) {
-    env.audit.write({
-        id: env.audit.newId(at),
-        at,
-        tool,
-        ...r.conn ? {
-            conn: r.conn.id,
-            connName: r.conn.name
-        } : {},
-        ...o.session ? {
-            session: o.session
-        } : {},
-        ...o.project ? {
-            project: o.project
-        } : {},
-        summary: (r.summary || summarize(args)).slice(0, 300),
-        args: redact(args),
-        ok: r.ok,
-        ...r.ok ? {} : {
-            error: r.text.slice(0, 500)
-        },
-        ms: Date.now() - at,
-        size: r.text.length,
-        truncated: r.truncated,
-        output: r.text
-    });
 }
 function summarize(args) {
     for (const k of [

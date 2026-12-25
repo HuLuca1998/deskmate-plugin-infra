@@ -28,11 +28,12 @@ function provide(ctx, store) {
             kind: c.kind,
             name: c.name,
             note: `${addressOf(c, all)} · ${c.disabled ? "已停用" : c.mode === "operate" ? "可操作" : "只读"}${c.note ? ` · ${c.note}` : ""}`.slice(0, 200)
-        }))).catch(()=>{});
+        }))).then(()=>true, ()=>false);
 }
 async function changed(ctx, store) {
-    await provide(ctx, store);
+    const reported = await provide(ctx, store);
     await emit(ctx, "infra.changed");
+    return reported;
 }
 function view(c, all, stored) {
     return {
@@ -76,7 +77,11 @@ const page = {
         for (const role of [
             "read",
             "op"
-        ])if (role in pw) passwords[role] = pw[role] === null ? null : String(pw[role] ?? "");
+        ]){
+            const v = pw[role];
+            if (v === null) passwords[role] = null;
+            else if (typeof v === "string" && v !== "") passwords[role] = v;
+        }
         const c = await store.save(a.connection, passwords);
         await changed(ctx, store);
         return {
@@ -121,7 +126,11 @@ const page = {
         }
         const d = rec(a.draft);
         const id = typeof d.id === "string" && store.get(d.id) ? d.id : "c000000000000";
-        const draft = readConn(d, {
+        const named = typeof d.name === "string" && d.name.trim() ? d : {
+            ...d,
+            name: "draft"
+        };
+        const draft = readConn(named, {
             id,
             createdAt: 0,
             now: 0
@@ -155,14 +164,12 @@ const page = {
         }),
     "infra.log": async (p, ctx)=>{
         const a = rec(p);
-        return {
-            entries: new Audit(ctx.dataDir).list(typeof a.day === "string" ? a.day : "", {
-                ...typeof a.conn === "string" ? {
-                    conn: a.conn
-                } : {},
-                failedOnly: a.failedOnly === true
-            })
-        };
+        return new Audit(ctx.dataDir).page(typeof a.day === "string" ? a.day : "", {
+            ...typeof a.conn === "string" ? {
+                conn: a.conn
+            } : {},
+            failedOnly: a.failedOnly === true
+        });
     },
     "infra.logDetail": async (p, ctx)=>{
         const a = rec(p);

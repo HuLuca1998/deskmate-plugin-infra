@@ -30,8 +30,8 @@ export interface Env {
   ssh: typeof sshRun;
   tunnel: typeof sshTunnel;
   tcp: typeof tcpConnect;
-  /** 连接清单改了（管连接的工具）：报资源、告诉插件页 */
-  changed?: () => Promise<void>;
+  /** 连接清单改了（管连接的工具）：报资源、告诉插件页。回 false 是没报上（宿主那边的资源清单还是旧的） */
+  changed?: () => Promise<boolean>;
   /** 宿主不等了（超时、页面关了）：ssh 子进程、数据库和 Redis 的连接跟着停，不留到各自的超时 */
   signal?: AbortSignal;
 }
@@ -44,10 +44,18 @@ export function addressOf(c: Conn, all: Conn[]): string {
   return via ? `${where} via ${via}` : where;
 }
 
-/** 参数里像密码的值进记录前打码（infra_add / infra_update 的 password、op_password） */
-const SECRET_KEY = /pass(word|phrase)?|secret|token/i;
-export function redact(args: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(args).map(([k, v]) => [k, SECRET_KEY.test(k) && v !== undefined && v !== null && v !== "" ? "***" : v]));
+/**
+ * 参数进记录前：名字像密码的值打码（infra_add / infra_update 的 password、op_password）；
+ * 工具不认的参数只记名字、不记值——把 password 错写成 pwd 的那次调用会被拒，但它的参数照样要进失败记录。
+ */
+const SECRET_KEY = /pass(word|phrase)?|pwd|secret|token/i;
+export function redact(args: Record<string, unknown>, known?: Set<string>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(args).map(([k, v]) => {
+      if (known && !known.has(k)) return [k, "(not a parameter of this tool; value not recorded)"];
+      return [k, SECRET_KEY.test(k) && v !== undefined && v !== null && v !== "" ? "***" : v];
+    }),
+  );
 }
 
 export const OUT = { default: 32 * 1024, max: 64 * 1024 };
@@ -169,6 +177,8 @@ export async function linkTo(env: Env, c: MysqlConn | RedisConn): Promise<Link> 
   if (!c.via) return stopOnAbort(env, await env.tcp(c.host, c.port));
   const via = env.store.get(c.via);
   if (!via || via.kind !== "server") throw new InputError(`Connection "${c.name}" goes through a server that no longer exists.`);
+  // 主人把那台服务器停用了：经过它的连接也不能再从它身上打隧道（没勾给本项目不拦：库勾了就连得上）
+  if (via.disabled) throw new InputError(`Connection "${c.name}" goes through a server connection the owner has disabled.`);
   return stopOnAbort(env, env.tunnel(sshTarget(via, "read"), c.host, c.port));
 }
 
@@ -238,56 +248,41 @@ export function tool(
   spec: Omit<ToolSpec, "run">,
   work: (args: Record<string, unknown>, o: Origin) => Promise<Done & { conn?: Conn; summary?: string }>,
 ): ToolSpec {
+  const known = new Set(Object.keys((spec.inputSchema.properties as Record<string, unknown> | undefined) ?? {}));
   return {
     ...spec,
     async run(args, call) {
       const o = originOf(call);
       const at = Date.now();
-      let conn: Conn | undefined;
-      let summary = "";
+      const id = env.audit.newId(at);
+      const named = typeof args.connection === "string" ? env.store.byName(args.connection) : undefined;
+      const mine = named && o.resources.includes(named.id) ? named : undefined;
+      const base = {
+        id,
+        at,
+        tool: spec.name,
+        ...(o.session ? { session: o.session } : {}),
+        ...(o.project ? { project: o.project } : {}),
+        args: redact(args, known),
+      };
+      const connOf = (c: Conn | undefined) => (c ? { conn: c.id, connName: c.name } : {});
+      // 能改东西的先记一行再动手：命令发到了服务器、这头却被宿主到点收掉或崩了，也查得到这次调用
+      if (spec.effect !== "read")
+        env.audit.write({ ...base, ...connOf(mine), summary: summarize(args).slice(0, 300), ok: false, pending: true, ms: 0, size: 0, truncated: false, output: "" });
       try {
         const r = await work(args, o);
-        conn = r.conn;
-        summary = r.summary ?? "";
-        const head = conn ? `[${conn.name} · ${Date.now() - at}ms${r.truncated ? " · truncated" : ""}]\n` : "";
+        const head = r.conn ? `[${r.conn.name} · ${Date.now() - at}ms${r.truncated ? " · truncated" : ""}]\n` : "";
         const text = head + r.text;
-        log(env, spec.name, args, o, at, { ok: true, conn, summary, text, truncated: !!r.truncated });
+        env.audit.write({ ...base, ...connOf(r.conn), summary: (r.summary || summarize(args)).slice(0, 300), ok: true, ms: Date.now() - at, size: text.length, truncated: !!r.truncated, output: text });
         return { content: [{ type: "text", text }] };
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        const named = typeof args.connection === "string" ? env.store.byName(args.connection) : undefined;
-        const c = e instanceof Refused && e.conn ? e.conn : named && o.resources.includes(named.id) ? named : undefined;
-        log(env, spec.name, args, o, at, { ok: false, conn: c, summary, text: msg, truncated: false });
+        const c = e instanceof Refused && e.conn ? e.conn : mine;
+        env.audit.write({ ...base, ...connOf(c), summary: summarize(args).slice(0, 300), ok: false, error: msg.slice(0, 500), ms: Date.now() - at, size: msg.length, truncated: false, output: msg });
         return { content: [{ type: "text", text: `Error: ${msg}` }], isError: true };
       }
     },
   };
-}
-
-function log(
-  env: Env,
-  tool: string,
-  args: Record<string, unknown>,
-  o: Origin,
-  at: number,
-  r: { ok: boolean; conn: Conn | undefined; summary: string; text: string; truncated: boolean },
-) {
-  env.audit.write({
-    id: env.audit.newId(at),
-    at,
-    tool,
-    ...(r.conn ? { conn: r.conn.id, connName: r.conn.name } : {}),
-    ...(o.session ? { session: o.session } : {}),
-    ...(o.project ? { project: o.project } : {}),
-    summary: (r.summary || summarize(args)).slice(0, 300),
-    args: redact(args),
-    ok: r.ok,
-    ...(r.ok ? {} : { error: r.text.slice(0, 500) }),
-    ms: Date.now() - at,
-    size: r.text.length,
-    truncated: r.truncated,
-    output: r.text,
-  });
 }
 
 /** 参数里最能代表这次在干嘛的那个 */

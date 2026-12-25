@@ -44,8 +44,8 @@ async function envOf(ctx: CommandContext): Promise<Env> {
 /** 页面开着时刷新；推不到不算出错 */
 const emit = (ctx: CommandContext, topic: string) => ctx.emit(topic, {}).catch(() => {});
 
-/** 把整张连接清单报给宿主（宿主存盘，插件进程退了也在；没变宿主不重写） */
-function provide(ctx: CommandContext, store: ConnStore): Promise<void> {
+/** 把整张连接清单报给宿主（宿主存盘，插件进程退了也在；没变宿主不重写）。回报没报上 */
+function provide(ctx: CommandContext, store: ConnStore): Promise<boolean> {
   const all = store.list();
   return ctx.resources
     .provide(
@@ -56,12 +56,16 @@ function provide(ctx: CommandContext, store: ConnStore): Promise<void> {
         note: `${addressOf(c, all)} · ${c.disabled ? "已停用" : c.mode === "operate" ? "可操作" : "只读"}${c.note ? ` · ${c.note}` : ""}`.slice(0, 200),
       })),
     )
-    .catch(() => {});
+    .then(
+      () => true,
+      () => false,
+    );
 }
 
-async function changed(ctx: CommandContext, store: ConnStore) {
-  await provide(ctx, store);
+async function changed(ctx: CommandContext, store: ConnStore): Promise<boolean> {
+  const reported = await provide(ctx, store);
   await emit(ctx, "infra.changed");
+  return reported;
 }
 
 /** 给页面的一条连接：带地址、存了哪些密码（只说有没有，不回值） */
@@ -98,8 +102,13 @@ const page: Record<string, Command> = {
     const a = rec(p);
     const { store } = await envOf(ctx);
     const pw = rec(a.passwords);
+    // 密码：null 是清掉；非空的字符串是换成它；空串、不给、别的类型都是不动（编辑时密码框留空 = 不改）
     const passwords: { read?: string | null; op?: string | null } = {};
-    for (const role of ["read", "op"] as const) if (role in pw) passwords[role] = pw[role] === null ? null : String(pw[role] ?? "");
+    for (const role of ["read", "op"] as const) {
+      const v = pw[role];
+      if (v === null) passwords[role] = null;
+      else if (typeof v === "string" && v !== "") passwords[role] = v;
+    }
     const c = await store.save(a.connection, passwords);
     await changed(ctx, store);
     return { connection: c };
@@ -135,7 +144,9 @@ const page: Record<string, Command> = {
     }
     const d = rec(a.draft);
     const id = typeof d.id === "string" && store.get(d.id) ? d.id : "c000000000000";
-    const draft = readConn(d, { id, createdAt: 0, now: 0 });
+    // 还没起名字也能先测通：草稿缺名字时给个占位的（不存盘）
+    const named = typeof d.name === "string" && d.name.trim() ? d : { ...d, name: "draft" };
+    const draft = readConn(named, { id, createdAt: 0, now: 0 });
     const pw = rec(a.passwords);
     const scratch = new ConnStore(
       { write: async () => {} },
@@ -156,12 +167,11 @@ const page: Record<string, Command> = {
   "infra.logDays": async (_p, ctx) => ({ days: new Audit(ctx.dataDir).days() }),
   "infra.log": async (p, ctx) => {
     const a = rec(p);
-    return {
-      entries: new Audit(ctx.dataDir).list(typeof a.day === "string" ? a.day : "", {
-        ...(typeof a.conn === "string" ? { conn: a.conn } : {}),
-        failedOnly: a.failedOnly === true,
-      }),
-    };
+    // { entries, more }：more 是这一天超过上限、没给页面的更早的条数
+    return new Audit(ctx.dataDir).page(typeof a.day === "string" ? a.day : "", {
+      ...(typeof a.conn === "string" ? { conn: a.conn } : {}),
+      failedOnly: a.failedOnly === true,
+    });
   },
   "infra.logDetail": async (p, ctx) => {
     const a = rec(p);

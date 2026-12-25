@@ -227,15 +227,22 @@ export class ConnStore {
             "op"
         ]){
             const v = passwords[role];
-            if (v === undefined) continue;
-            if (v !== null && (typeof v !== "string" || v.length > 4096)) throw new InputError("密码不对");
-            await this.secrets.set(secretKey(c.id, role), v === null || v === "" ? null : v);
+            if (v !== undefined && v !== null && (typeof v !== "string" || v.length > 4096)) throw new InputError("密码不对");
         }
+        const changing = [
+            "read",
+            "op"
+        ].filter((role)=>passwords[role] !== undefined);
+        if (before) for (const role of changing)await this.secrets.set(secretKey(c.id, role), null);
         this.conns = before ? this.conns.map((x)=>x.id === c.id ? c : x) : [
             ...this.conns,
             c
         ];
         await this.persist();
+        for (const role of changing){
+            const v = passwords[role];
+            if (typeof v === "string" && v !== "") await this.secrets.set(secretKey(c.id, role), v);
+        }
         return c;
     }
     async patchNow(id, patch) {

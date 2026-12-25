@@ -1,4 +1,5 @@
 import { addressOf, NO_CONNECTIONS, table, tool, visible } from "./kit.js";
+import { readConn } from "./store.js";
 import { probe } from "./probe.js";
 import { sshConfigHosts } from "./ssh.js";
 import { InputError, KIND_LABEL } from "./types.js";
@@ -61,6 +62,7 @@ const MODE_KEYS = [
     "readonly"
 ];
 const MODE_REFUSED = "Agents cannot switch a connection to operate mode or change its mode: only the owner can, in the Servers & Data page. Connections added by agents are read-only.";
+const NOT_REPORTED = "\n(Note: the change is saved, but reporting the updated list to Deskmate failed, so Project settings may still show the old list. It is reported again the next time the owner opens the Servers & Data page.)";
 const CONN_NAME = {
     type: "string",
     description: "Name of an existing connection in this project (see infra_list)."
@@ -76,7 +78,7 @@ const PROPS = {
     },
     host: {
         type: "string",
-        description: "server: hostname, IP, or a Host alias from the owner's ~/.ssh/config (then that entry's HostName, User, Port, IdentityFile and ProxyJump/jump hosts apply; infra_list shows the aliases). mysql / redis: host as seen from this computer, or from the 'via' server when tunnelling (often 127.0.0.1)."
+        description: "server: hostname, IP, or a Host alias from the owner's ~/.ssh/config (then that entry's HostName, User, Port, IdentityFile and ProxyJump/jump hosts apply; an infra_add that fails for a server lists the aliases). mysql / redis: host as seen from this computer, or from the 'via' server when tunnelling (often 127.0.0.1)."
     },
     port: {
         type: "integer",
@@ -208,7 +210,7 @@ async function describe(env, o, c) {
     ]);
 }
 export function manageTools(env) {
-    const changed = ()=>env.changed?.() ?? Promise.resolve();
+    const changed = async ()=>await env.changed?.() !== false;
     const props = (keys)=>Object.fromEntries(keys.map((k)=>[
                 k,
                 PROPS[k]
@@ -217,7 +219,7 @@ export function manageTools(env) {
     const add = tool(env, {
         name: "infra_add",
         title: "添加连接",
-        description: "Add a server (SSH), MySQL or Redis connection for the owner (the owner approves every call). Required: kind, name, host; mysql also needs user. Fields by kind — server: host, port, user, identity_file, op_user, op_identity_file; mysql: host, port, user, password, database, op_user, op_password, via, tls; redis: host, port, db, user, password, op_user, op_password, via, tls. New connections are always read-only; only the owner can enable operate mode. The new connection is not usable until the owner checks it for a project in Project settings → Resources. Passwords go to the keychain and are never shown back.",
+        description: "Add a server (SSH), MySQL or Redis connection for the owner (the owner is asked, unless they chose to always allow this tool). Required: kind, name, host; mysql also needs user. Fields by kind — server: host, port, user, identity_file, op_user, op_identity_file; mysql: host, port, user, password, database, op_user, op_password, via, tls; redis: host, port, db, user, password, op_user, op_password, via, tls. New connections are always read-only; only the owner can enable operate mode. The new connection is not usable until the owner checks it for a project in Project settings → Resources. Passwords go to the keychain and are never shown back.",
         effect: "local",
         inputSchema: {
             type: "object",
@@ -243,22 +245,28 @@ export function manageTools(env) {
     }, async (a, o)=>{
         const kind = a.kind;
         if (kind !== "server" && kind !== "mysql" && kind !== "redis") throw new InputError('"kind" must be server, mysql or redis');
-        const { conn, passwords } = readFields(a, kind, [
-            "kind"
-        ]);
-        const via = viaId(env, o, a.via);
-        const c = await env.store.save({
-            ...conn,
-            kind,
-            mode: "read",
-            disabled: false,
-            ...via ? {
-                via
-            } : {}
-        }, passwords);
-        await changed();
+        let c;
+        try {
+            const { conn, passwords } = readFields(a, kind, [
+                "kind"
+            ]);
+            const via = viaId(env, o, a.via);
+            c = await env.store.save({
+                ...conn,
+                kind,
+                mode: "read",
+                disabled: false,
+                ...via ? {
+                    via
+                } : {}
+            }, passwords);
+        } catch (e) {
+            if (kind === "server" && e instanceof InputError) throw new InputError(e.message + sshAliasLine());
+            throw e;
+        }
+        const reported = await changed();
         return {
-            text: `Added ${KIND_LABEL[c.kind]} connection "${c.name}" (read-only).\n${await describe(env, o, c)}\nIt is not available to any project yet: ask the owner to check it for this project in Project settings → 资源 (Resources). Until then the infra tools here cannot see it. Operate mode can only be turned on by the owner in the Servers & Data page.`,
+            text: `Added ${KIND_LABEL[c.kind]} connection "${c.name}" (read-only).\n${await describe(env, o, c)}\nIt is not available to any project yet: ask the owner to check it for this project in Project settings → 资源 (Resources). Until then the infra tools here cannot see it. Operate mode can only be turned on by the owner in the Servers & Data page.${reported ? "" : NOT_REPORTED}`,
             summary: `add ${c.kind} ${c.name}`
         };
     });
@@ -300,6 +308,12 @@ export function manageTools(env) {
             if (via) next.via = via;
             else delete next.via;
         }
+        const after = readConn(next, {
+            id: before.id,
+            createdAt: before.createdAt,
+            now: before.updatedAt
+        });
+        const was = before;
         const moved = [
             "host",
             "port",
@@ -307,7 +321,7 @@ export function manageTools(env) {
             "tls",
             "user",
             "opUser"
-        ].filter((k)=>next[k] !== before[k]);
+        ].filter((k)=>after[k] !== was[k]);
         const cleared = [];
         if (before.kind !== "server" && moved.length > 0) {
             const opOnly = moved.every((k)=>k === "opUser");
@@ -322,11 +336,11 @@ export function manageTools(env) {
             }
         }
         const c = await env.store.save(next, passwords);
-        await changed();
+        const reported = await changed();
         const note = cleared.length ? `\nBecause ${moved.join(", ")} changed, the stored ${cleared.join(" and ")} was removed; the owner (or you, with their say) must give it again.` : "";
         return {
             conn: c,
-            text: `Updated "${c.name}".${note}\n${await describe(env, o, c)}`,
+            text: `Updated "${c.name}".${note}\n${await describe(env, o, c)}${reported ? "" : NOT_REPORTED}`,
             summary: `update ${c.name}`
         };
     });
@@ -360,16 +374,16 @@ export function manageTools(env) {
             ].join(", ")}. Change those first.`);
         }
         await env.store.remove(c.id);
-        await changed();
+        const reported = await changed();
         return {
-            text: `Deleted ${KIND_LABEL[c.kind]} connection "${c.name}" and its stored passwords.`,
+            text: `Deleted ${KIND_LABEL[c.kind]} connection "${c.name}" and its stored passwords.${reported ? "" : NOT_REPORTED}`,
             summary: `remove ${c.kind} ${c.name}`
         };
     });
     const test = tool(env, {
         name: "infra_test",
         title: "测试连接",
-        description: "Connect once to a connection this project can use and report what the account can do (same check as the owner's Test button): reachability, server version, the account's grants / ACL / docker and sudo access, and warnings such as a read account that can write. Changes nothing.",
+        description: "Connect once to a connection this project can use and report what the account can do (same check as the owner's Test button): reachability, server version, the account's grants / ACL / docker and sudo access, and warnings such as a read account that can write. It changes no data; on a server it tries sudo -n once (that may show in the auth log), on Redis it sends a few write commands that do nothing on a key that does not exist.",
         effect: "read",
         inputSchema: {
             type: "object",

@@ -56,7 +56,7 @@
     {
       "name": "infra_add",
       "title": "添加连接",
-      "description": "Add a server (SSH), MySQL or Redis connection for the owner (the owner approves every call). Required: kind, name, host; mysql also needs user. Fields by kind — server: host, port, user, identity_file, op_user, op_identity_file; mysql: host, port, user, password, database, op_user, op_password, via, tls; redis: host, port, db, user, password, op_user, op_password, via, tls. New connections are always read-only; only the owner can enable operate mode. The new connection is not usable until the owner checks it for a project in Project settings → Resources. Passwords go to the keychain and are never shown back.",
+      "description": "Add a server (SSH), MySQL or Redis connection for the owner (the owner is asked, unless they chose to always allow this tool). Required: kind, name, host; mysql also needs user. Fields by kind — server: host, port, user, identity_file, op_user, op_identity_file; mysql: host, port, user, password, database, op_user, op_password, via, tls; redis: host, port, db, user, password, op_user, op_password, via, tls. New connections are always read-only; only the owner can enable operate mode. The new connection is not usable until the owner checks it for a project in Project settings → Resources. Passwords go to the keychain and are never shown back.",
       "effect": "local",
       "inputSchema": {
         "type": "object",
@@ -80,7 +80,7 @@
           },
           "host": {
             "type": "string",
-            "description": "server: hostname, IP, or a Host alias from the owner's ~/.ssh/config (then that entry's HostName, User, Port, IdentityFile and ProxyJump/jump hosts apply; infra_list shows the aliases). mysql / redis: host as seen from this computer, or from the 'via' server when tunnelling (often 127.0.0.1)."
+            "description": "server: hostname, IP, or a Host alias from the owner's ~/.ssh/config (then that entry's HostName, User, Port, IdentityFile and ProxyJump/jump hosts apply; an infra_add that fails for a server lists the aliases). mysql / redis: host as seen from this computer, or from the 'via' server when tunnelling (often 127.0.0.1)."
           },
           "port": {
             "type": "integer",
@@ -167,7 +167,7 @@
           },
           "host": {
             "type": "string",
-            "description": "server: hostname, IP, or a Host alias from the owner's ~/.ssh/config (then that entry's HostName, User, Port, IdentityFile and ProxyJump/jump hosts apply; infra_list shows the aliases). mysql / redis: host as seen from this computer, or from the 'via' server when tunnelling (often 127.0.0.1)."
+            "description": "server: hostname, IP, or a Host alias from the owner's ~/.ssh/config (then that entry's HostName, User, Port, IdentityFile and ProxyJump/jump hosts apply; an infra_add that fails for a server lists the aliases). mysql / redis: host as seen from this computer, or from the 'via' server when tunnelling (often 127.0.0.1)."
           },
           "port": {
             "type": "integer",
@@ -256,7 +256,7 @@
     {
       "name": "infra_test",
       "title": "测试连接",
-      "description": "Connect once to a connection this project can use and report what the account can do (same check as the owner's Test button): reachability, server version, the account's grants / ACL / docker and sudo access, and warnings such as a read account that can write. Changes nothing.",
+      "description": "Connect once to a connection this project can use and report what the account can do (same check as the owner's Test button): reachability, server version, the account's grants / ACL / docker and sudo access, and warnings such as a read account that can write. It changes no data; on a server it tries sudo -n once (that may show in the auth log), on Redis it sends a few write commands that do nothing on a key that does not exist.",
       "effect": "read",
       "inputSchema": {
         "type": "object",

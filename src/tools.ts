@@ -5,7 +5,7 @@
 import { dbTools } from "./tools-db.ts";
 import { addressOf, type Env, NO_CONNECTIONS, table, type ToolSpec, tool, visible } from "./kit.ts";
 import { redisTools } from "./tools-redis.ts";
-import { manageTools, sshAliasLine } from "./tools-manage.ts";
+import { manageTools } from "./tools-manage.ts";
 import { serverTools } from "./tools-server.ts";
 import { type Conn, KIND_LABEL, type Origin } from "./types.ts";
 
@@ -23,14 +23,16 @@ export function allTools(env: Env): ToolSpec[] {
       inputSchema: { type: "object", properties: {} },
     },
     async (_a, o) => {
+      // 这个工具免问、哪个项目（连同事经 web 连进来的对话）都能调：只说本项目勾了的，
+      // 主人 ~/.ssh/config 里的别名（常常就是「客户名-prod」）不在这里给，要的话走 infra_add（主人点头才跑）
       const all = env.store.list();
       const mine = visible(env, o);
-      if (!mine.length) return { text: NO_CONNECTIONS + sshAliasLine() };
+      if (!mine.length) return { text: NO_CONNECTIONS };
       return {
         text: table(
           ["name", "kind", "mode", "address", "note"],
           mine.map((c) => [c.name, c.kind, c.disabled ? "disabled" : c.mode === "operate" ? "operate" : "read-only", addressOf(c, all), c.note]),
-        ) + sshAliasLine(),
+        ),
         summary: `${mine.length} connections`,
       };
     },

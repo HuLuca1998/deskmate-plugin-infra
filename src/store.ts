@@ -247,12 +247,19 @@ export class ConnStore {
     }
     for (const role of ["read", "op"] as const) {
       const v = passwords[role];
-      if (v === undefined) continue;
-      if (v !== null && (typeof v !== "string" || v.length > 4096)) throw new InputError("密码不对");
-      await this.secrets.set(secretKey(c.id, role), v === null || v === "" ? null : v);
+      if (v !== undefined && v !== null && (typeof v !== "string" || v.length > 4096)) throw new InputError("密码不对");
     }
+    // 三步，中间哪一步失败都不会让一份密码配着不是它的地址：
+    // 先把要换、要清的旧密码删掉 → 存清单 → 再存新密码。
+    //（先存密码再存清单的话，清单没写成时新连接的密码成了没主的；先存清单再删旧密码的话，删失败时旧密码会跟着新地址走）
+    const changing = (["read", "op"] as const).filter((role) => passwords[role] !== undefined);
+    if (before) for (const role of changing) await this.secrets.set(secretKey(c.id, role), null);
     this.conns = before ? this.conns.map((x) => (x.id === c.id ? c : x)) : [...this.conns, c];
     await this.persist();
+    for (const role of changing) {
+      const v = passwords[role];
+      if (typeof v === "string" && v !== "") await this.secrets.set(secretKey(c.id, role), v);
+    }
     return c;
   }
 
