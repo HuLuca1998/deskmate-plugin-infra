@@ -1,5 +1,5 @@
 import { clip, int, needOperate, OUT, openRedis, optStr, pick, reqStr, tool } from "./kit.js";
-import { blockedCommand, formatReply, RedisError } from "./redis.js";
+import { blockedCommand, formatReply, maskRedisReply, RedisError } from "./redis.js";
 import { InputError } from "./types.js";
 const CONN = {
     type: "string",
@@ -23,8 +23,22 @@ async function withRedis(env, c, role, seconds, fn) {
     }
 }
 async function soft(r, argv) {
-    return r.call(argv);
+    try {
+        return await r.call(argv);
+    } catch (e) {
+        return new RedisError(e instanceof Error ? e.message : String(e));
+    }
 }
+const oneLine = (k)=>/[\x00-\x1f\x7f]/.test(k) ? JSON.stringify(k) : k;
+const KEY_TYPES = [
+    "string",
+    "list",
+    "set",
+    "zset",
+    "hash",
+    "stream"
+];
+const MAX_CLIENTS_LISTED = 2000;
 const str = (v)=>typeof v === "string" ? v : v === null ? "" : formatReply(v);
 const num = (v)=>typeof v === "number" ? v : undefined;
 const SECTIONS = [
@@ -124,13 +138,21 @@ export function redisTools(env) {
                     "LATEST"
                 ]);
                 parts.push(`## latency events\n${lat instanceof RedisError ? `(unavailable: ${lat.message})` : formatReply(lat)}`);
-                const cl = await soft(r, [
-                    "CLIENT",
-                    "LIST"
-                ]);
-                if (!(cl instanceof RedisError)) {
-                    const lines = str(cl).split("\n").filter(Boolean);
-                    parts.push(`## clients (${lines.length}, first 30)\n${lines.slice(0, 30).map((l)=>l.replace(/ (fd|sub|psub|ssub|multi|qbuf|qbuf-free|argv-mem|multi-mem|obl|oll|omem|tot-mem|events|redir|resp|lib-name|lib-ver|rbs|rbp|io-thread)=\S*/g, "")).join("\n")}`);
+                const connected = Number(/connected_clients:(\d+)/.exec(str(await soft(r, [
+                    "INFO",
+                    "clients"
+                ])))?.[1] ?? 0);
+                if (connected > MAX_CLIENTS_LISTED) parts.push(`## clients\n(${connected} connected; the list is not fetched above ${MAX_CLIENTS_LISTED})`);
+                else {
+                    const cl = await soft(r, [
+                        "CLIENT",
+                        "LIST"
+                    ]);
+                    if (cl instanceof RedisError) parts.push(`## clients\n(unavailable: ${cl.message})`);
+                    else {
+                        const lines = str(cl).split("\n").filter(Boolean);
+                        parts.push(`## clients (${lines.length}, first 30)\n${lines.slice(0, 30).map((l)=>l.replace(/ (fd|sub|psub|ssub|multi|qbuf|qbuf-free|argv-mem|multi-mem|obl|oll|omem|tot-mem|events|redir|resp|lib-name|lib-ver|rbs|rbp|io-thread)=\S*/g, "")).join("\n")}`);
+                    }
                 }
                 return parts.join("\n\n");
             });
@@ -143,7 +165,7 @@ export function redisTools(env) {
         tool(env, {
             name: "redis_scan",
             title: "找键",
-            description: "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns up to 200 keys; if the walk did not finish it says so, narrow MATCH.",
+            description: "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns up to 200 keys. If the walk did not finish it returns a cursor: call again with it to continue (narrowing MATCH does not make one call scan further, Redis filters after scanning).",
             effect: "read",
             inputSchema: {
                 type: "object",
@@ -155,31 +177,31 @@ export function redisTools(env) {
                     },
                     type: {
                         type: "string",
-                        enum: [
-                            "string",
-                            "list",
-                            "set",
-                            "zset",
-                            "hash",
-                            "stream"
-                        ]
+                        enum: KEY_TYPES
                     },
                     limit: {
                         type: "integer",
                         minimum: 1,
                         maximum: 200,
                         description: "Default 100"
+                    },
+                    cursor: {
+                        type: "string",
+                        description: "Continue a scan that did not finish: the cursor from the previous result. Default 0 (start)"
                     }
                 }
             }
         }, async (a, o)=>{
             const c = redis(o, a.connection);
-            const match = optStr(a.match, 500) ?? "*";
+            const match = optStr(a.match, 500, "match") ?? "*";
             const limit = int(a.limit, 100, 1, 200);
-            const type = typeof a.type === "string" ? a.type : undefined;
-            const { keys, done, rounds } = await withRedis(env, c, "read", 20, async (r)=>{
+            const type = optStr(a.type, 20, "type");
+            if (type !== undefined && !KEY_TYPES.includes(type)) throw new InputError(`"type" must be one of ${KEY_TYPES.join(", ")}`);
+            const start = a.cursor === undefined || a.cursor === "" ? "0" : String(a.cursor);
+            if (!/^\d{1,20}$/.test(start)) throw new InputError('"cursor" must be the number returned by a previous redis_scan');
+            const { keys, cursor, rounds } = await withRedis(env, c, "read", 20, async (r)=>{
                 const found = new Set();
-                let cursor = "0";
+                let cursor = start;
                 let rounds = 0;
                 do {
                     const argv = [
@@ -203,16 +225,17 @@ export function redisTools(env) {
                 return {
                     keys: [
                         ...found
-                    ].slice(0, limit),
-                    done: cursor === "0",
+                    ],
+                    cursor,
                     rounds
                 };
             });
-            const tail = done ? `(${keys.length} keys; scan complete)` : `(${keys.length} keys shown; scan stopped after ${rounds} rounds and there may be more. Narrow MATCH.)`;
+            const tail = cursor === "0" ? `(${keys.length} keys; scan complete)` : `(${keys.length} keys so far; the scan is NOT finished after ${rounds} rounds, so "no such key" cannot be concluded yet. Call again with cursor "${cursor}" to continue.)`;
             return {
                 conn: c,
-                text: `${keys.join("\n")}\n${tail}`,
-                summary: `${match}${type ? ` (${type})` : ""}`
+                text: `${keys.map(oneLine).join("\n")}\n${tail}`,
+                truncated: cursor !== "0",
+                summary: `${match}${type ? ` (${type})` : ""}${start === "0" ? "" : ` @${start}`}`
             };
         }),
         tool(env, {
@@ -268,63 +291,76 @@ export function redisTools(env) {
                         cmd,
                         key
                     ]));
-                let body = "";
-                if (type === "string") {
-                    const total = await len("STRLEN");
-                    lines.push(`length: ${total} bytes`);
-                    const v = str(await r.must([
-                        "GETRANGE",
-                        key,
-                        "0",
-                        "4095"
-                    ]));
-                    body = v + ((total ?? 0) > 4096 ? `\n… (first 4KB of ${total} bytes)` : "");
-                } else if (type === "hash") {
-                    lines.push(`fields: ${await len("HLEN")}`);
-                    body = pairs(await r.must([
-                        "HSCAN",
-                        key,
-                        "0",
-                        "COUNT",
-                        String(n)
-                    ]), n);
-                } else if (type === "list") {
-                    lines.push(`length: ${await len("LLEN")}`);
-                    body = formatReply(await r.must([
-                        "LRANGE",
-                        key,
-                        "0",
-                        String(n - 1)
-                    ]));
-                } else if (type === "set") {
-                    lines.push(`members: ${await len("SCARD")}`);
-                    const v = await r.must([
-                        "SSCAN",
-                        key,
-                        "0",
-                        "COUNT",
-                        String(n)
-                    ]);
-                    body = Array.isArray(v) ? formatReply((v[1] ?? []).slice(0, n)) : "";
-                } else if (type === "zset") {
-                    lines.push(`members: ${await len("ZCARD")}`);
-                    body = formatReply(await r.must([
-                        "ZRANGE",
-                        key,
-                        "0",
-                        String(n - 1),
-                        "WITHSCORES"
-                    ]));
-                } else if (type === "stream") {
-                    lines.push(`entries: ${await len("XLEN")}`);
-                    body = formatReply(await r.must([
-                        "XREVRANGE",
-                        key,
-                        "+",
-                        "-",
-                        "COUNT",
-                        String(n)
-                    ]));
+                const sample = async ()=>{
+                    if (type === "string") {
+                        const total = await len("STRLEN");
+                        lines.push(`length: ${total} bytes`);
+                        const v = str(await r.must([
+                            "GETRANGE",
+                            key,
+                            "0",
+                            "4095"
+                        ]));
+                        return v + ((total ?? 0) > 4096 ? `\n… (first 4KB of ${total} bytes)` : "");
+                    }
+                    if (type === "hash") {
+                        lines.push(`fields: ${await len("HLEN")}`);
+                        return pairs(await r.must([
+                            "HSCAN",
+                            key,
+                            "0",
+                            "COUNT",
+                            String(n)
+                        ]), n);
+                    }
+                    if (type === "list") {
+                        lines.push(`length: ${await len("LLEN")}`);
+                        return formatReply(await r.must([
+                            "LRANGE",
+                            key,
+                            "0",
+                            String(n - 1)
+                        ]));
+                    }
+                    if (type === "set") {
+                        lines.push(`members: ${await len("SCARD")}`);
+                        const v = await r.must([
+                            "SSCAN",
+                            key,
+                            "0",
+                            "COUNT",
+                            String(n)
+                        ]);
+                        return Array.isArray(v) ? formatReply((v[1] ?? []).slice(0, n)) : "";
+                    }
+                    if (type === "zset") {
+                        lines.push(`members: ${await len("ZCARD")}`);
+                        return formatReply(await r.must([
+                            "ZRANGE",
+                            key,
+                            "0",
+                            String(n - 1),
+                            "WITHSCORES"
+                        ]));
+                    }
+                    if (type === "stream") {
+                        lines.push(`entries: ${await len("XLEN")}`);
+                        return formatReply(await r.must([
+                            "XREVRANGE",
+                            key,
+                            "+",
+                            "-",
+                            "COUNT",
+                            String(n)
+                        ]));
+                    }
+                    return "";
+                };
+                let body;
+                try {
+                    body = await sample();
+                } catch (e) {
+                    body = `(sample unavailable: ${e instanceof Error ? e.message : String(e)}. Try a smaller "sample".)`;
                 }
                 return `${lines.join("\n")}\n---\n${body}`;
             });
@@ -337,7 +373,7 @@ export function redisTools(env) {
         tool(env, {
             name: "redis_command",
             title: "Redis 命令",
-            description: "OPERATE: run one Redis command given as argv on an operate-mode connection, e.g. [\"DEL\",\"cache:user:42\"] or [\"EXPIRE\",\"k\",\"60\"]. The owner approves the call. FLUSHALL/FLUSHDB/SHUTDOWN/DEBUG/REPLICAOF/MODULE, CONFIG SET, ACL SETUSER, CLIENT KILL and blocking or subscribing commands are always refused.",
+            description: "OPERATE: run one Redis command given as argv on an operate-mode connection, e.g. [\"DEL\",\"cache:user:42\"] or [\"EXPIRE\",\"k\",\"60\"]. The owner approves the call. Always refused: FLUSHALL/FLUSHDB/SHUTDOWN/DEBUG/REPLICAOF/MODULE/SAVE/BGSAVE/RESTORE/KEYS, EVAL and FCALL, MULTI/EXEC, CONFIG SET, ACL SETUSER, anything but the read subcommands of CLIENT / CLUSTER / SENTINEL, and blocking or subscribing commands. Passwords in CONFIG GET / ACL replies are hidden.",
             effect: "outward",
             inputSchema: {
                 type: "object",
@@ -360,14 +396,15 @@ export function redisTools(env) {
             const c = redis(o, a.connection);
             needOperate(c);
             const argv = Array.isArray(a.argv) ? a.argv : [];
-            if (!argv.length || !argv.every((x)=>typeof x === "string")) throw new InputError("argv must be a non-empty array of strings");
+            if (!argv.length || argv.length > 1000 || !argv.every((x)=>typeof x === "string")) throw new InputError("argv must be a non-empty array of strings (max 1000 items)");
+            if (argv.reduce((n, x)=>n + x.length, 0) > 1024 * 1024) throw new InputError("argv is too large (max 1MB in total)");
             const why = blockedCommand(argv);
             if (why) throw new InputError(why);
             const v = await withRedis(env, c, "op", 30, (r)=>r.call(argv));
             if (v instanceof RedisError) throw new Error(v.message);
             return {
                 conn: c,
-                ...clip(formatReply(v), OUT.default),
+                ...clip(formatReply(maskRedisReply(argv, v)), OUT.default),
                 summary: argv.join(" ").slice(0, 300)
             };
         })

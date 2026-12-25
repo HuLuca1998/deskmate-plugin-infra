@@ -917,7 +917,7 @@
     {
       "name": "redis_scan",
       "title": "找键",
-      "description": "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns up to 200 keys; if the walk did not finish it says so, narrow MATCH.",
+      "description": "Find keys with SCAN (never KEYS) by MATCH glob and optional TYPE. Walks a bounded number of SCAN rounds and returns up to 200 keys. If the walk did not finish it returns a cursor: call again with it to continue (narrowing MATCH does not make one call scan further, Redis filters after scanning).",
       "effect": "read",
       "inputSchema": {
         "type": "object",
@@ -946,6 +946,10 @@
             "minimum": 1,
             "maximum": 200,
             "description": "Default 100"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue a scan that did not finish: the cursor from the previous result. Default 0 (start)"
           }
         }
       }
@@ -980,7 +984,7 @@
     {
       "name": "redis_command",
       "title": "Redis 命令",
-      "description": "OPERATE: run one Redis command given as argv on an operate-mode connection, e.g. [\"DEL\",\"cache:user:42\"] or [\"EXPIRE\",\"k\",\"60\"]. The owner approves the call. FLUSHALL/FLUSHDB/SHUTDOWN/DEBUG/REPLICAOF/MODULE, CONFIG SET, ACL SETUSER, CLIENT KILL and blocking or subscribing commands are always refused.",
+      "description": "OPERATE: run one Redis command given as argv on an operate-mode connection, e.g. [\"DEL\",\"cache:user:42\"] or [\"EXPIRE\",\"k\",\"60\"]. The owner approves the call. Always refused: FLUSHALL/FLUSHDB/SHUTDOWN/DEBUG/REPLICAOF/MODULE/SAVE/BGSAVE/RESTORE/KEYS, EVAL and FCALL, MULTI/EXEC, CONFIG SET, ACL SETUSER, anything but the read subcommands of CLIENT / CLUSTER / SENTINEL, and blocking or subscribing commands. Passwords in CONFIG GET / ACL replies are hidden.",
       "effect": "outward",
       "inputSchema": {
         "type": "object",

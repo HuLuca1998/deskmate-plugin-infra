@@ -231,6 +231,7 @@ export async function openRedis(env: Env, c: RedisConn, role: Role): Promise<Red
       db: c.db,
       tls: c.tls !== "off",
       ...serverName(c.host),
+      timeoutMs: handshakeMs(c),
     }),
   );
 }

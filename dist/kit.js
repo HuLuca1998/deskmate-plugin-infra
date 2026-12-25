@@ -180,7 +180,8 @@ export async function openRedis(env, c, role) {
         password: await env.store.password(c.id, op ? "op" : "read"),
         db: c.db,
         tls: c.tls !== "off",
-        ...serverName(c.host)
+        ...serverName(c.host),
+        timeoutMs: handshakeMs(c)
     }));
 }
 export function tool(env, spec, work) {
