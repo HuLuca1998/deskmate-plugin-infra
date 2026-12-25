@@ -213,34 +213,38 @@ export function manageTools(env: Env): ToolSpec[] {
       },
     },
     async (a, o) => {
-      const before = mine(env, o, a.connection);
-      const { conn, passwords } = readFields(a, before.kind, ["connection", "disabled"]);
+      const target = mine(env, o, a.connection);
+      const { conn, passwords } = readFields(a, target.kind, ["connection", "disabled"]);
       if ("disabled" in a && typeof a.disabled !== "boolean") throw new InputError('"disabled" must be true or false');
       const via = viaId(env, o, a.via);
-      const next: Record<string, unknown> = { ...before, ...conn };
-      // 模式不经这里：照原样留着
-      next.mode = before.mode;
-      if (typeof a.disabled === "boolean") next.disabled = a.disabled;
-      if (via !== undefined) {
-        if (via) next.via = via;
-        else delete next.via;
-      }
-      // 密码是存给原来那个地址和账号的：agent 把连接改指别处时，没重新给的那份密码不跟着走，清掉等主人重填。
-      // 比的是规整过的值：把原来的值照抄一遍（port 写成 "3306"、host 前后带空格）不算改
-      const after = readConn(next, { id: before.id, createdAt: before.createdAt, now: before.updatedAt }) as unknown as Record<string, unknown>;
-      const was = before as unknown as Record<string, unknown>;
-      const moved = (["host", "port", "via", "tls", "user", "opUser"] as const).filter((k) => after[k] !== was[k]);
+      let moved: string[] = [];
       const cleared: string[] = [];
-      if (before.kind !== "server" && moved.length > 0) {
-        const opOnly = moved.every((k) => k === "opUser");
-        for (const role of ["read", "op"] as const) {
-          if (passwords[role] !== undefined) continue;
-          if (role === "read" && opOnly) continue;
-          passwords[role] = null;
-          cleared.push(role === "read" ? "password" : "op_password");
+      // 「在原来的基础上改几项」放到轮到自己时再做：before 是那时重读的，同时来的别的改动（主人在页面上停用它）不会被盖掉
+      const c = await env.store.edit(target.id, (before) => {
+        const next: Record<string, unknown> = { ...before, ...conn };
+        // 模式不经这里：照原样留着
+        next.mode = before.mode;
+        if (typeof a.disabled === "boolean") next.disabled = a.disabled;
+        if (via !== undefined) {
+          if (via) next.via = via;
+          else delete next.via;
         }
-      }
-      const c = await env.store.save(next, passwords);
+        // 密码是存给原来那个地址和账号的：agent 把连接改指别处时，没重新给的那份密码不跟着走，清掉等主人重填。
+        // 比的是规整过的值：把原来的值照抄一遍（port 写成 "3306"、host 前后带空格）不算改
+        const after = readConn(next, { id: before.id, createdAt: before.createdAt, now: before.updatedAt }) as unknown as Record<string, unknown>;
+        const was = before as unknown as Record<string, unknown>;
+        moved = (["host", "port", "via", "tls", "user", "opUser"] as const).filter((k) => after[k] !== was[k]);
+        if (before.kind !== "server" && moved.length > 0) {
+          const opOnly = moved.every((k) => k === "opUser");
+          for (const role of ["read", "op"] as const) {
+            if (passwords[role] !== undefined) continue;
+            if (role === "read" && opOnly) continue;
+            passwords[role] = null;
+            cleared.push(role === "read" ? "password" : "op_password");
+          }
+        }
+        return { raw: next, passwords };
+      });
       const reported = await changed();
       const note = cleared.length
         ? `\nBecause ${moved.join(", ")} changed, the stored ${cleared.join(" and ")} was removed; the owner (or you, with their say) must give it again.`

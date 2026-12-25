@@ -118,4 +118,21 @@ test("两条改连接的命令同时跑：都落得下，后写的不把先写�
   ]);
   const names = (h.data.connections as { name: string }[]).map((c) => c.name).sort();
   assert.deepEqual(names, ["cache", "db", "web"]);
+  // agent 的工具和页面的操作混着同时来（先加服务器再加库、主人同时在页面上停用另一条）：一条都不丢，密码也都在
+  const web = (h.data.connections as { id: string; name: string }[]).find((c) => c.name === "web")?.id as string;
+  const origin = { project: "p", resources: [web] };
+  await Promise.all([
+    h.run("infra_add", { kind: "server", name: "jump", host: "10.0.0.8" }, origin),
+    h.run("infra_add", { kind: "mysql", name: "orders", host: "10.0.0.9", user: "ro", password: "pw-orders" }, origin),
+    h.run("infra.patch", { id: web, disabled: true }),
+    h.run("infra_add", { kind: "redis", name: "sessions", host: "10.0.0.10", password: "pw-redis" }, origin),
+    h.run("infra_update", { connection: "web", note: "edited while others were added" }, origin),
+  ]);
+  const after = h.data.connections as { id: string; name: string; disabled: boolean; note: string }[];
+  assert.deepEqual(after.map((c) => c.name).sort(), ["cache", "db", "jump", "orders", "sessions", "web"]);
+  assert.equal(after.find((c) => c.name === "web")?.disabled, true, "页面的停用没被后来的写盖掉");
+  assert.equal(after.find((c) => c.name === "web")?.note, "edited while others were added");
+  assert.equal(h.secrets.get(`pw.${after.find((c) => c.name === "orders")?.id}.read`), "pw-orders");
+  assert.equal(h.secrets.get(`pw.${after.find((c) => c.name === "sessions")?.id}.read`), "pw-redis");
+  assert.equal(h.secrets.size, 2, "没有没主的密码");
 });

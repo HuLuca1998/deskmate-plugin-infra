@@ -189,6 +189,15 @@ export class ConnStore {
             return this.saveNow(raw, passwords);
         });
     }
+    edit(id, build) {
+        return inTurn(async ()=>{
+            await this.reload();
+            const before = this.get(id);
+            if (!before) throw new InputError("这个连接已经不在了");
+            const { raw, passwords } = build(before);
+            return this.saveNow(raw, passwords);
+        });
+    }
     patch(id, patch) {
         return inTurn(async ()=>{
             await this.reload();

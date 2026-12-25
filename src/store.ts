@@ -209,6 +209,20 @@ export class ConnStore {
     });
   }
 
+  /**
+   * 在现有的连接上改几项：build 拿到的是轮到自己时重读出来的那条，不是命令开头读的那份——
+   * 不然同时来的另一条改动（主人刚在页面上把它停用）会被这次「读出来、改几项、整条写回去」盖掉。
+   */
+  edit(id: string, build: (before: Conn) => { raw: unknown; passwords?: { read?: string | null; op?: string | null } }): Promise<Conn> {
+    return inTurn(async () => {
+      await this.reload();
+      const before = this.get(id);
+      if (!before) throw new InputError("这个连接已经不在了");
+      const { raw, passwords } = build(before);
+      return this.saveNow(raw, passwords);
+    });
+  }
+
   patch(id: string, patch: { mode?: Mode; disabled?: boolean }): Promise<Conn> {
     return inTurn(async () => {
       await this.reload();

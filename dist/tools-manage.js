@@ -291,51 +291,57 @@ export function manageTools(env) {
             additionalProperties: false
         }
     }, async (a, o)=>{
-        const before = mine(env, o, a.connection);
-        const { conn, passwords } = readFields(a, before.kind, [
+        const target = mine(env, o, a.connection);
+        const { conn, passwords } = readFields(a, target.kind, [
             "connection",
             "disabled"
         ]);
         if ("disabled" in a && typeof a.disabled !== "boolean") throw new InputError('"disabled" must be true or false');
         const via = viaId(env, o, a.via);
-        const next = {
-            ...before,
-            ...conn
-        };
-        next.mode = before.mode;
-        if (typeof a.disabled === "boolean") next.disabled = a.disabled;
-        if (via !== undefined) {
-            if (via) next.via = via;
-            else delete next.via;
-        }
-        const after = readConn(next, {
-            id: before.id,
-            createdAt: before.createdAt,
-            now: before.updatedAt
-        });
-        const was = before;
-        const moved = [
-            "host",
-            "port",
-            "via",
-            "tls",
-            "user",
-            "opUser"
-        ].filter((k)=>after[k] !== was[k]);
+        let moved = [];
         const cleared = [];
-        if (before.kind !== "server" && moved.length > 0) {
-            const opOnly = moved.every((k)=>k === "opUser");
-            for (const role of [
-                "read",
-                "op"
-            ]){
-                if (passwords[role] !== undefined) continue;
-                if (role === "read" && opOnly) continue;
-                passwords[role] = null;
-                cleared.push(role === "read" ? "password" : "op_password");
+        const c = await env.store.edit(target.id, (before)=>{
+            const next = {
+                ...before,
+                ...conn
+            };
+            next.mode = before.mode;
+            if (typeof a.disabled === "boolean") next.disabled = a.disabled;
+            if (via !== undefined) {
+                if (via) next.via = via;
+                else delete next.via;
             }
-        }
-        const c = await env.store.save(next, passwords);
+            const after = readConn(next, {
+                id: before.id,
+                createdAt: before.createdAt,
+                now: before.updatedAt
+            });
+            const was = before;
+            moved = [
+                "host",
+                "port",
+                "via",
+                "tls",
+                "user",
+                "opUser"
+            ].filter((k)=>after[k] !== was[k]);
+            if (before.kind !== "server" && moved.length > 0) {
+                const opOnly = moved.every((k)=>k === "opUser");
+                for (const role of [
+                    "read",
+                    "op"
+                ]){
+                    if (passwords[role] !== undefined) continue;
+                    if (role === "read" && opOnly) continue;
+                    passwords[role] = null;
+                    cleared.push(role === "read" ? "password" : "op_password");
+                }
+            }
+            return {
+                raw: next,
+                passwords
+            };
+        });
         const reported = await changed();
         const note = cleared.length ? `\nBecause ${moved.join(", ")} changed, the stored ${cleared.join(" and ")} was removed; the owner (or you, with their say) must give it again.` : "";
         return {
