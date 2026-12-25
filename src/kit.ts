@@ -101,6 +101,15 @@ function check<C extends Conn>(c: C): C {
   return c;
 }
 
+/** 工具自己说「办不了」（路径不存在、docker 用不了）：照样是出错，记录里带上是哪条连接 */
+export class Refused extends InputError {
+  readonly conn: Conn | undefined;
+  constructor(message: string, conn?: Conn) {
+    super(message);
+    this.conn = conn;
+  }
+}
+
 export function needOperate(c: Conn) {
   if (c.mode !== "operate")
     throw new InputError(
@@ -127,8 +136,12 @@ export const int = (v: unknown, def: number, min: number, max: number): number =
   return Math.min(max, Math.max(min, Math.floor(n)));
 };
 
-export const optStr = (v: unknown, max = 1000): string | undefined =>
-  typeof v === "string" && v.trim() ? v.slice(0, max) : undefined;
+/** 可选的字符串参数；超长报错而不是悄悄截断（截断的正则、路径执行起来和 AI 给的不是一回事） */
+export const optStr = (v: unknown, max = 1000, label = "value"): string | undefined => {
+  if (typeof v !== "string" || !v.trim()) return undefined;
+  if (v.length > max) throw new InputError(`"${label}" is too long (max ${max})`);
+  return v;
+};
 
 /** 要当路径用的参数：以 - 开头的会被 find / ls / grep 当成选项或表达式（find -delete），前面补 ./ */
 export const reqPath = (v: unknown, label: string, max = 1024): string => {
@@ -226,8 +239,9 @@ export function tool(
         return { content: [{ type: "text", text }] };
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        const c = typeof args.connection === "string" ? env.store.byName(args.connection) : undefined;
-        log(env, spec.name, args, o, at, { ok: false, conn: c && o.resources.includes(c.id) ? c : undefined, summary, text: msg, truncated: false });
+        const named = typeof args.connection === "string" ? env.store.byName(args.connection) : undefined;
+        const c = e instanceof Refused && e.conn ? e.conn : named && o.resources.includes(named.id) ? named : undefined;
+        log(env, spec.name, args, o, at, { ok: false, conn: c, summary, text: msg, truncated: false });
         return { content: [{ type: "text", text: `Error: ${msg}` }], isError: true };
       }
     },

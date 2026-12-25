@@ -59,6 +59,13 @@ function check(c) {
     if (c.disabled) throw new InputError(`Connection "${c.name}" is disabled by the owner.`);
     return c;
 }
+export class Refused extends InputError {
+    conn;
+    constructor(message, conn){
+        super(message);
+        this.conn = conn;
+    }
+}
 export function needOperate(c) {
     if (c.mode !== "operate") throw new InputError(`Connection "${c.name}" is read-only. Use the read tools, or ask the owner to switch it to operate mode in the Servers & Data page.`);
 }
@@ -84,7 +91,11 @@ export const int = (v, def, min, max)=>{
     if (typeof n !== "number" || !Number.isFinite(n)) return def;
     return Math.min(max, Math.max(min, Math.floor(n)));
 };
-export const optStr = (v, max = 1000)=>typeof v === "string" && v.trim() ? v.slice(0, max) : undefined;
+export const optStr = (v, max = 1000, label = "value")=>{
+    if (typeof v !== "string" || !v.trim()) return undefined;
+    if (v.length > max) throw new InputError(`"${label}" is too long (max ${max})`);
+    return v;
+};
 export const reqPath = (v, label, max = 1024)=>{
     const p = reqStr(v, label, max);
     return p.startsWith("-") ? `./${p}` : p;
@@ -188,10 +199,11 @@ export function tool(env, spec, work) {
                 };
             } catch (e) {
                 const msg = e instanceof Error ? e.message : String(e);
-                const c = typeof args.connection === "string" ? env.store.byName(args.connection) : undefined;
+                const named = typeof args.connection === "string" ? env.store.byName(args.connection) : undefined;
+                const c = e instanceof Refused && e.conn ? e.conn : named && o.resources.includes(named.id) ? named : undefined;
                 log(env, spec.name, args, o, at, {
                     ok: false,
-                    conn: c && o.resources.includes(c.id) ? c : undefined,
+                    conn: c,
                     summary,
                     text: msg,
                     truncated: false

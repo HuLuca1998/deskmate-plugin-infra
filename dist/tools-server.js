@@ -1,6 +1,7 @@
 import { compactInspect, maskSecretsText, redactInspectText } from "./inspect.js";
-import { int, needOperate, OUT, optStr, pick, reqPath, reqStr, sshTarget, tool } from "./kit.js";
+import { int, needOperate, OUT, optStr, pick, Refused, reqPath, reqStr, sshTarget, tool } from "./kit.js";
 import { checkQuery, fileGuard, QUERY_PROGRAMS } from "./query-rules.js";
+import { DOCKER, grepScript, HEALTH, INFO, listFiles, portsScript, procSnapshot, readScript } from "./server-scripts.js";
 import { joinArgv, shellQuote as q, wrapRemote } from "./shell.js";
 import { explainSsh } from "./ssh.js";
 import { InputError } from "./types.js";
@@ -8,6 +9,11 @@ const CONN = {
     type: "string",
     description: "Server connection name (see infra_list). Optional if the project has only one server."
 };
+const TIMEOUT_CODES = new Set([
+    124,
+    137,
+    143
+]);
 export async function remote(env, c, script, o = {}) {
     const timeout = o.timeout ?? 20;
     const maxBytes = o.maxBytes ?? OUT.default;
@@ -15,73 +21,39 @@ export async function remote(env, c, script, o = {}) {
     const r = await env.ssh(t, wrapRemote(script, {
         timeout,
         maxBytes,
-        bash: !!o.bash
+        bash: !!o.bash,
+        gentle: o.gentle !== false
     }), {
         timeoutMs: (timeout + 12) * 1000,
         maxBytes
     });
     if (r.code === undefined && !r.truncated && !r.timedOut) throw new Error(explainSsh(r.sshError, t));
-    let text = r.out.toString("utf8");
+    const remoteTimeout = r.code !== undefined && TIMEOUT_CODES.has(r.code) && r.ms >= timeout * 1000 - 1000;
+    let text = r.out.toString("utf8").replace(/\s+$/, "");
     if (r.timedOut) text += `\n… [stopped after ${timeout}s]`;
+    else if (remoteTimeout) text += `\n… [timed out after ${timeout}s on the server; what is above is incomplete, not the whole answer. Narrow it (smaller path, fewer lines, a filter)]`;
     else if (r.truncated) text += `\n… [output cut at ${Math.round(maxBytes / 1024)}KB; narrow it down]`;
     return {
-        text: text.replace(/\s+$/, ""),
-        truncated: r.truncated || r.timedOut,
+        text,
+        truncated: r.truncated || r.timedOut || remoteTimeout,
         code: r.code
     };
 }
-const DOCKER = `D=docker; docker version >/dev/null 2>&1 || { sudo -n docker ps -q >/dev/null 2>&1 && D="sudo -n docker"; } || { command -v docker >/dev/null 2>&1 || { echo "docker is not installed"; exit 3; }; echo "docker is not reachable: daemon down, or this account may not use it (see the plugin README for a sudoers rule that allows only docker ps/logs/inspect/stats)"; exit 3; }`;
-function listFiles(findArgs) {
-    return `if find / -maxdepth 0 -printf '' >/dev/null 2>&1; then
-  find ${findArgs} -printf '%M\\t%s\\t%TY-%Tm-%Td %TH:%TM\\t%u\\t%p\\t%l\\n' 2>/dev/null
-else
-  find ${findArgs} 2>/dev/null | while IFS= read -r f; do stat -c '%A	%s	%Y	%U	%n	' "$f" 2>/dev/null; done | awk -F '\t' 'BEGIN{OFS="\t"} {$3=strftime("%Y-%m-%d %H:%M",$3); print}'
-fi`;
-}
-function procSnapshot(cols, key) {
-    return `if ps -eo pid= --sort=-pcpu >/dev/null 2>&1; then L=$(ps -eo ${cols} --sort=${key})
-elif command -v top >/dev/null 2>&1; then L=$(top -b -n 1 | sed -n '4,$p')
-else echo "ps is not installed on this server"; exit 3; fi
-L=$(printf '%s\\n' "$L" | grep -v -F __dm__ | grep -v -E 'ps -eo ${cols.split(",")[0]},|top -b -n 1|sed -n 4,|head -c [0-9]+$')`;
-}
-const DF_X = "-x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs";
-const INFO = `
-echo "## system"
-(. /etc/os-release 2>/dev/null && echo "os: $PRETTY_NAME") || sw_vers 2>/dev/null
-echo "kernel: $(uname -srm)"
-echo "hostname: $(hostname)"
-echo "uptime: $(uptime)"
-echo "cpus: $(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
-echo "time: $(date '+%Y-%m-%d %H:%M:%S %Z (%z)')"
-echo; echo "## memory"; free -h 2>/dev/null || vm_stat 2>/dev/null
-echo; echo "## disk"; df -hP ${DF_X} 2>/dev/null || df -hP
-echo; echo "## inodes"; df -iP ${DF_X} 2>/dev/null || echo "(unavailable)"
-echo; echo "## network (bytes since boot)"
-ip -br addr 2>/dev/null
-[ -r /proc/net/dev ] && awk 'NR>2{gsub(":","",$1); if($1!="lo") printf "%s rx=%.1fMB tx=%.1fMB\\n",$1,$2/1048576,$10/1048576}' /proc/net/dev
-`;
-const HEALTH = `
-sec() { t="$1"; need="$2"; empty="$3"; shift 3; echo; echo "## $t"
-  if [ -n "$need" ] && ! command -v "$need" >/dev/null 2>&1; then echo "(unavailable: $need is not installed)"; return; fi
-  o=$(eval "$*" 2>/dev/null); if [ -n "$o" ]; then echo "$o"; else echo "$empty"; fi; }
-sec "kernel errors (last 15)" "" "(none, or not readable by this account)" '(dmesg -T --level=emerg,alert,crit,err 2>/dev/null || journalctl -k -p err -n 15 --no-pager -q 2>/dev/null) | tail -n 15'
-sec "OOM kills (7 days)" "" "(none found)" '(journalctl -k --since "7 days ago" --no-pager -q 2>/dev/null || dmesg -T 2>/dev/null) | grep -iE "killed process|out of memory" | tail -n 10'
-sec "failed systemd units" systemctl "(none)" 'systemctl --failed --no-legend --no-pager'
-sec "filesystems >= 85% used (space)" df "(none)" 'df -hP ${DF_X} | awk "NR>1 && \\$5+0>=85"'
-sec "filesystems >= 85% used (inodes)" df "(none)" 'df -iP ${DF_X} | awk "NR>1 && \\$5+0>=85"'
-sec "load vs cpus" "" "(unknown)" 'echo "loadavg: $(cut -d" " -f1-3 /proc/loadavg) cpus: $(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"'
-sec "memory / swap (MB)" free "(unknown)" 'free -m | awk "NR>1{printf \\"%s total=%s used=%s free=%s avail=%s\\\\n\\",\\$1,\\$2,\\$3,\\$4,\\$7}"'
-sec "zombie processes" "" "0" 'cat /proc/[0-9]*/stat 2>/dev/null | sed "s/.*) //" | awk "\\$1==\\"Z\\"" | wc -l'
-sec "clock sync" "" "(unknown: no timedatectl or chronyc)" 'timedatectl 2>/dev/null | grep -iE "synchronized|NTP service" || chronyc tracking 2>/dev/null | head -n 3'
-echo; echo "## top 5 by cpu"
-( ${procSnapshot("pid,user,pcpu,pmem,etime,args", "-pcpu")}
-printf '%s\\n' "$L" | cut -c1-200 | head -n 6 )
-`;
+const PRIORITIES = [
+    "emerg",
+    "alert",
+    "crit",
+    "err",
+    "warning",
+    "notice",
+    "info",
+    "debug"
+];
 export function serverTools(env) {
     const server = (o, name)=>pick(env, o, name, [
             "server"
         ]);
-    const simple = (name, title, description, props, make)=>tool(env, {
+    const simple = (name, title, description, props, make, required = [])=>tool(env, {
             name,
             title,
             description,
@@ -91,7 +63,10 @@ export function serverTools(env) {
                 properties: {
                     connection: CONN,
                     ...props
-                }
+                },
+                ...required.length ? {
+                    required
+                } : {}
             }
         }, async (a, o)=>{
             const c = server(o, a.connection);
@@ -100,6 +75,7 @@ export function serverTools(env) {
                 maxBytes: m.maxBytes ?? OUT.default,
                 timeout: m.timeout ?? 20
             });
+            if (r.code === 2 || r.code === 3) throw new Refused(r.text || `the check could not run (exit ${r.code})`, c);
             return {
                 conn: c,
                 text: r.text || "(no output)",
@@ -136,7 +112,7 @@ export function serverTools(env) {
         }, (a)=>{
             const n = int(a.limit, 30, 1, 100);
             const key = a.sort === "mem" ? "-pmem" : "-pcpu";
-            const f = optStr(a.filter, 200);
+            const f = optStr(a.filter, 200, "filter");
             const body = f ? `{ IFS= read -r h; echo "$h"; grep -i -F -- ${q(f)}; }` : "cat";
             return {
                 script: `${procSnapshot("pid,ppid,user,pcpu,pmem,rss,etime,stat,args", key)}
@@ -153,11 +129,8 @@ printf '%s\\n' "$L" | cut -c1-400 | ${body} | head -n ${n + 1}`,
             }
         }, (a)=>{
             const p = a.port === undefined ? undefined : int(a.port, 0, 1, 65535);
-            const grep = p ? ` | grep -E ${q(`[:.]${p}([^0-9]|$)`)}` : "";
             return {
-                script: `echo "## listening"; (ss -tulpnH 2>/dev/null || netstat -tulpn 2>/dev/null)${grep}
-echo; echo "## summary"; ss -s 2>/dev/null | head -n 8
-echo; echo "## tcp states"; ss -tanH 2>/dev/null | awk '{c[$1]++} END{for(s in c) print s, c[s]}'`,
+                script: portsScript(p || undefined),
                 summary: p ? `port ${p}` : "ports"
             };
         }),
@@ -199,7 +172,9 @@ echo "mode\tbytes\tmtime\towner\tpath\tlink"
 } | ${sort} | awk -v L=${n} 'NR<=L{print} END{if(NR>L) print "… " NR-L " more; narrow the path or lower depth"}'`,
                 summary: path
             };
-        }),
+        }, [
+            "path"
+        ]),
         simple("server_read", "读文件", "Read a text file with line numbers: a range (offset/limit) or the last N lines (tail). .gz files are decompressed. Binary files are refused. Max 64KB per call.", {
             path: {
                 type: "string",
@@ -224,30 +199,21 @@ echo "mode\tbytes\tmtime\towner\tpath\tlink"
             }
         }, (a)=>{
             const path = reqPath(a.path, "path");
-            const p = q(path);
-            const gz = /\.gz$/i.test(path);
-            const cat = gz ? `zcat -- ${p}` : `cat -- ${p}`;
-            const num = `awk -v s=__S '{ l=$0; if (length(l)>2000) l=substr(l,1,2000) "…(line cut)"; printf "%6d\\t%s\\n", s+NR-1, l }'`;
-            let read;
-            if (a.tail !== undefined) {
-                const n = int(a.tail, 100, 1, 5000);
-                read = gz ? `${cat} | tail -n ${n} | ${num.replace("__S", "1")}` : `T=$(wc -l < ${p}); S=$((T - ${n} + 1)); [ $S -lt 1 ] && S=1; tail -n ${n} -- ${p} | ${num.replace("__S", "$S")}`;
-            } else {
-                const from = int(a.offset, 1, 1, 1e9);
-                const n = int(a.limit, 300, 1, 5000);
-                read = `${cat} | awk -v a=${from} -v b=${from + n - 1} 'NR>b{exit} NR>=a{ l=$0; if (length(l)>2000) l=substr(l,1,2000) "…(line cut)"; printf "%6d\\t%s\\n", NR, l }'`;
-            }
+            const tail = a.tail === undefined ? undefined : int(a.tail, 100, 1, 5000);
             return {
-                script: `[ -f ${p} ] || { echo "not a file:" ${p}; exit 2; }
-[ -r ${p} ] || { echo "permission denied"; exit 2; }
-H=$(${gz ? `zcat -- ${p} 2>/dev/null` : `cat -- ${p}`} | head -c 8000 | tr -d '\\000' | wc -c); A=$(${gz ? `zcat -- ${p} 2>/dev/null` : `cat -- ${p}`} | head -c 8000 | wc -c)
-[ "$H" -ne "$A" ] && { echo "binary file; not shown"; exit 3; }
-echo "# $(stat -c '%s bytes, modified %y' -- ${p} 2>/dev/null)${gz ? " (gzip)" : `, $(wc -l < ${p}) lines`}"
-${read}`,
+                script: readScript(path, {
+                    ...tail === undefined ? {} : {
+                        tail
+                    },
+                    offset: int(a.offset, 1, 1, 1e9),
+                    limit: int(a.limit, 300, 1, 5000)
+                }),
                 maxBytes: OUT.max,
                 summary: path
             };
-        }),
+        }, [
+            "path"
+        ]),
         simple("server_grep", "搜内容", "Search file contents (grep -E). For a directory, give include (e.g. *.log) to keep it bounded; node_modules and .git are skipped. .gz files use zgrep.", {
             pattern: {
                 type: "string",
@@ -283,24 +249,25 @@ ${read}`,
         }, (a)=>{
             const pattern = reqStr(a.pattern, "pattern", 1000);
             const path = reqPath(a.path, "path");
-            const inc = optStr(a.include, 200);
-            const ctx = int(a.context, 0, 0, 5);
-            const m = int(a.max_matches, 100, 1, 500);
-            const flags = `-n${a.ignore_case ? "i" : ""}${a.fixed ? "F" : "E"}${ctx ? ` -C ${ctx}` : ""} -m ${m}`;
-            const lines = m * (2 * ctx + 2);
-            const g = /\.gz$/i.test(path) ? "zgrep" : "grep";
+            const include = optStr(a.include, 200, "include");
             return {
-                script: `if [ -d ${q(path)} ]; then
-  ${inc ? "" : `echo "path is a directory; add include (e.g. *.log) to bound the search"; exit 3`}
-  # BusyBox 的 grep 没有 --include / -I：用 find 挑文件，-I 有就用
-  I=-I; grep -I -q x /dev/null 2>/dev/null; [ $? -eq 2 ] && I=
-  find ${q(path)} \\( -name node_modules -o -name .git \\) -prune -o -type f -name ${q(inc ?? "*")} -print0 2>/dev/null | xargs -0 grep -H $I ${flags} -- ${q(pattern)} 2>/dev/null | head -n ${lines}
-else
-  ${g} ${flags} -- ${q(pattern)} ${q(path)} 2>&1 | head -n ${lines}
-fi`,
+                script: grepScript({
+                    pattern,
+                    path,
+                    ...include ? {
+                        include
+                    } : {},
+                    context: int(a.context, 0, 0, 5),
+                    ignoreCase: a.ignore_case === true,
+                    fixed: a.fixed === true,
+                    max: int(a.max_matches, 100, 1, 500)
+                }),
                 summary: `${pattern} in ${path}`
             };
-        }),
+        }, [
+            "pattern",
+            "path"
+        ]),
         simple("server_find", "找文件", "Find files by name glob, type, minimum size and modification age. Good for big files and recently written logs. Never deletes or executes anything.", {
             path: {
                 type: "string",
@@ -351,10 +318,10 @@ fi`,
             const parts = [
                 `find ${q(path)} -maxdepth ${int(a.max_depth, 5, 1, 10)}`
             ];
-            const name = optStr(a.name, 200);
+            const name = optStr(a.name, 200, "name");
             if (name) parts.push(`-name ${q(name)}`);
             if (a.type === "f" || a.type === "d") parts.push(`-type ${a.type}`);
-            const size = optStr(a.min_size, 20);
+            const size = optStr(a.min_size, 20, "min_size");
             if (size) {
                 if (!/^\d+[kMG]?$/.test(size)) throw new InputError('min_size looks like "100M", "1G" or "500k"');
                 parts.push(`-size +${size}`);
@@ -368,7 +335,9 @@ fi`,
                 summary: `${path} ${name ?? ""}`.trim(),
                 timeout: 30
             };
-        }),
+        }, [
+            "path"
+        ]),
         simple("server_journal", "系统日志", "systemd journal: filter by unit, time range, priority and a regex. Newest lines last.", {
             unit: {
                 type: "string",
@@ -383,16 +352,7 @@ fi`,
             },
             priority: {
                 type: "string",
-                enum: [
-                    "emerg",
-                    "alert",
-                    "crit",
-                    "err",
-                    "warning",
-                    "notice",
-                    "info",
-                    "debug"
-                ]
+                enum: PRIORITIES
             },
             grep: {
                 type: "string",
@@ -406,10 +366,12 @@ fi`,
             }
         }, (a)=>{
             const n = int(a.lines, 200, 1, 1000);
-            const unit = optStr(a.unit, 200);
-            const g = optStr(a.grep, 500);
-            const since = optStr(a.since, 100) ?? (g ? "24 hours ago" : undefined);
-            const until = optStr(a.until, 100);
+            const unit = optStr(a.unit, 200, "unit");
+            const g = optStr(a.grep, 500, "grep");
+            const since = optStr(a.since, 100, "since") ?? (g ? "24 hours ago" : undefined);
+            const until = optStr(a.until, 100, "until");
+            const priority = optStr(a.priority, 20, "priority");
+            if (priority !== undefined && !PRIORITIES.includes(priority)) throw new InputError(`"priority" must be one of ${PRIORITIES.join(", ")}`);
             const args = [
                 "journalctl",
                 "--no-pager",
@@ -420,7 +382,7 @@ fi`,
             if (unit) args.push("-u", unit);
             if (since) args.push("--since", since);
             if (until) args.push("--until", until);
-            if (typeof a.priority === "string") args.push("-p", a.priority);
+            if (priority) args.push("-p", priority);
             const cmd = joinArgv(args);
             return {
                 script: g ? `${cmd} 2>&1 | grep -i -E -- ${q(g)} | tail -n ${n}` : `${cmd} -n ${n} 2>&1`,
@@ -474,19 +436,21 @@ IDS=$($D ps${all} -q); [ -n "$IDS" ] && { echo; echo "name\trestarts\thealth\tex
                 "--tail",
                 String(int(a.tail, 200, 1, 2000))
             ];
-            const since = optStr(a.since, 50);
-            const until = optStr(a.until, 50);
+            const since = optStr(a.since, 50, "since");
+            const until = optStr(a.until, 50, "until");
             if (since) args.push("--since", since);
             if (until) args.push("--until", until);
             args.push("--", c);
-            const g = optStr(a.grep, 500);
+            const g = optStr(a.grep, 500, "grep");
             return {
                 script: `${DOCKER}
 $D ${joinArgv(args)} 2>&1${g ? ` | grep -i -E -- ${q(g)}` : ""}`,
                 summary: `${c}${g ? ` ~ ${g}` : ""}`,
                 maxBytes: OUT.max
             };
-        }),
+        }, [
+            "container"
+        ]),
         tool(env, {
             name: "docker_inspect",
             title: "容器详情",
@@ -510,9 +474,11 @@ $D ${joinArgv(args)} 2>&1${g ? ` | grep -i -E -- ${q(g)}` : ""}`,
             const r = await remote(env, c, `${DOCKER}\n$D inspect -- ${q(name)}`, {
                 maxBytes: 512 * 1024
             });
+            if (r.code === 3) throw new Refused(r.text || "docker is not available", c);
             return {
                 conn: c,
                 text: compactInspect(r.text),
+                truncated: r.truncated,
                 summary: name
             };
         }),
@@ -579,7 +545,7 @@ $D stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t
         tool(env, {
             name: "server_exec",
             title: "执行命令",
-            description: "OPERATE: run any shell command (bash) on an operate-mode server. The owner approves every call and sees the exact command. No TTY: interactive commands and sudo password prompts fail instead of hanging. Default timeout 30s, max 50s. Prefer the read tools for looking around.",
+            description: "OPERATE: run any shell command (bash) on an operate-mode server. The owner approves every call and sees the exact command. No TTY: interactive commands and sudo password prompts fail instead of hanging. Default timeout 30s, max 50s. A process left in the background must not keep the output open (nohup cmd >/dev/null 2>&1 &), or the call waits for it until the timeout. Prefer the read tools for looking around.",
             effect: "outward",
             inputSchema: {
                 type: "object",
@@ -608,7 +574,8 @@ $D stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t
                 role: "op",
                 timeout: int(a.timeout, 30, 1, 50),
                 maxBytes: OUT.max,
-                bash: true
+                bash: true,
+                gentle: false
             });
             return {
                 conn: c,

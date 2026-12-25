@@ -11,6 +11,8 @@ import { Audit } from "./audit.ts";
 import type { Env, ToolSpec } from "./kit.ts";
 import type { RunResult, SshTarget } from "./ssh.ts";
 import { ConnStore, secretKey } from "./store.ts";
+import { wrapRemote } from "./shell.ts";
+import { sh } from "./testing/unwrap.ts";
 import { allTools, contextFor } from "./tools.ts";
 
 const HOST = { tools: 32, name: /^[a-z][a-z0-9_]{0,47}$/, description: 1000, title: 40, schema: 8000 };
@@ -142,24 +144,44 @@ test("只读连接调不了操作工具；可操作的用操作账号；停用�
   assert.match(text(off), /disabled/);
 });
 
-test("远程命令里 AI 给的值都包在引号里：路径、模式、容器名带 $() 也只是字面", async () => {
+test("远程命令里 AI 给的值都只是字面：发出去的命令在本机 sh 里真跑一遍，夹带的 $()、反引号、分号、换行都没被执行", async () => {
   const f = fake();
   const { web } = await seed(f);
   const tools = allTools(f.env);
   const origin = { origin: { project: "p", resources: [web.id] } };
-  const evil = "$(echo PWNED)";
-  await byName(tools, "server_read").run({ path: `/var/log/${evil}.log`, tail: 5 }, origin);
-  await byName(tools, "server_grep").run({ pattern: `a'b${evil}`, path: "/var/log/app.log" }, origin);
-  await byName(tools, "docker_logs").run({ container: `x;${evil}` }, origin);
-  await byName(tools, "server_ps").run({ filter: `\`echo PWNED\`` }, origin);
-  for (const c of f.calls) {
-    // 命令被 shellQuote 两层包住：注入的片段只出现在单引号里
-    const unquoted = c.command.replace(/'(?:[^']|'\\'')*'/g, "''");
-    assert.doesNotMatch(unquoted, /PWNED/, c.command);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "infra-inject-"));
+  const marker = path.join(dir, "PWNED");
+  // 命令都在 dir 里跑，记号用相对路径（有的参数限长）
+  const evils = ["$(touch PWNED)", "`touch PWNED`", "'; touch PWNED; '", '"; touch PWNED; "', "x\ntouch PWNED\n", "-x; touch PWNED"];
+  for (const evil of evils) {
+    await byName(tools, "server_read").run({ path: `/nonexistent/${evil}.log`, tail: 5 }, origin);
+    await byName(tools, "server_read").run({ path: `/nonexistent/${evil}.gz` }, origin);
+    // 这两个要目录真的在才会走到 find：在 dir 里建一个名字就是那段坏东西的目录
+    fs.mkdirSync(path.join(dir, evil));
+    await byName(tools, "server_ls").run({ path: `./${evil}` }, origin);
+    await byName(tools, "server_find").run({ path: `./${evil}`, name: evil }, origin);
+    await byName(tools, "server_grep").run({ pattern: evil, path: `/nonexistent/${evil}`, include: evil }, origin);
+    await byName(tools, "server_grep").run({ pattern: evil, path: ".", include: evil }, origin);
+    await byName(tools, "server_ps").run({ filter: evil }, origin);
+    await byName(tools, "server_journal").run({ unit: evil, grep: evil, since: evil, until: evil }, origin);
+    await byName(tools, "docker_logs").run({ container: evil, since: evil, until: evil, grep: evil }, origin);
+    await byName(tools, "docker_stats").run({ containers: [evil] }, origin);
+    await byName(tools, "docker_inspect").run({ container: evil }, origin);
+    await byName(tools, "server_query").run({ argv: ["cat", evil, `/nonexistent/${evil}`] }, origin);
   }
+  assert.equal(f.calls.length, evils.length * 12, "每次调用都发出了一条命令");
+  // docker、sudo、journalctl 换成什么都不干的假程序：不在开发机上真调它们
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "infra-bin-"));
+  for (const c of ["docker", "sudo", "journalctl"]) fs.writeFileSync(path.join(bin, c), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const PATH = `${bin}:${process.env.PATH ?? ""}`;
+  for (const c of f.calls) sh(c.command, { PATH }, dir);
+  assert.equal(fs.existsSync(marker), false, "夹带的命令被执行了");
+  // 对照：同一种跑法，脚本里真有没引起来的 $() 时确实看得出来
+  sh(wrapRemote("echo $(touch PWNED)", { timeout: 5, maxBytes: 100 }), { PATH }, dir);
+  assert.equal(fs.existsSync(marker), true, "对照组应该被执行");
   const q = await byName(tools, "server_query").run({ argv: ["sh", "-c", "id"] }, origin);
   assert.equal(q.isError, true);
-  assert.equal(f.calls.length, 4, "白名单外的命令不发出去");
+  assert.equal(f.calls.length, evils.length * 12, "白名单外的命令不发出去");
 });
 
 test("db_query 的闸门接在连库之前：写语句、钉了库还查别的库，一个连接都不开就拒绝", async () => {

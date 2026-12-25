@@ -391,7 +391,10 @@
             "maximum": 1000,
             "description": "Default 200"
           }
-        }
+        },
+        "required": [
+          "path"
+        ]
       }
     },
     {
@@ -427,7 +430,10 @@
             "maximum": 5000,
             "description": "Read the last N lines instead (best for logs)"
           }
-        }
+        },
+        "required": [
+          "path"
+        ]
       }
     },
     {
@@ -473,7 +479,11 @@
             "maximum": 500,
             "description": "Default 100"
           }
-        }
+        },
+        "required": [
+          "pattern",
+          "path"
+        ]
       }
     },
     {
@@ -532,7 +542,10 @@
             "maximum": 500,
             "description": "Default 100"
           }
-        }
+        },
+        "required": [
+          "path"
+        ]
       }
     },
     {
@@ -636,7 +649,10 @@
             "type": "string",
             "description": "Case-insensitive extended regex"
           }
-        }
+        },
+        "required": [
+          "container"
+        ]
       }
     },
     {
@@ -712,7 +728,7 @@
     {
       "name": "server_exec",
       "title": "执行命令",
-      "description": "OPERATE: run any shell command (bash) on an operate-mode server. The owner approves every call and sees the exact command. No TTY: interactive commands and sudo password prompts fail instead of hanging. Default timeout 30s, max 50s. Prefer the read tools for looking around.",
+      "description": "OPERATE: run any shell command (bash) on an operate-mode server. The owner approves every call and sees the exact command. No TTY: interactive commands and sudo password prompts fail instead of hanging. Default timeout 30s, max 50s. A process left in the background must not keep the output open (nohup cmd >/dev/null 2>&1 &), or the call waits for it until the timeout. Prefer the read tools for looking around.",
       "effect": "outward",
       "inputSchema": {
         "type": "object",

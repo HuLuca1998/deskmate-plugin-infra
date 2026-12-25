@@ -10,12 +10,15 @@ export function wrapRemote(script, o) {
     const t = Math.max(1, Math.floor(o.timeout));
     const n = Math.max(1, Math.floor(o.maxBytes)) + 1;
     const sh = o.bash ? "$(command -v bash || echo sh)" : "sh";
+    const gentle = o.gentle !== false;
     const inner = [
         "P=",
         `command -v timeout >/dev/null 2>&1 && P="timeout -k 2 ${t}"`,
-        'command -v nice >/dev/null 2>&1 && P="$P nice -n 19"',
-        'command -v ionice >/dev/null 2>&1 && P="$P ionice -c3"',
-        `{ LC_ALL=C $P ${sh} -c ${shellQuote(`: __dm__\n${script}`)} </dev/null 2>&1; echo "__dm_exit=$?" >&2; } | head -c ${n}`
+        ...gentle ? [
+            'command -v nice >/dev/null 2>&1 && P="$P nice -n 19"',
+            'command -v ionice >/dev/null 2>&1 && P="$P ionice -c3"'
+        ] : [],
+        `{ ${gentle ? "LC_ALL=C " : ""}$P ${sh} -c ${shellQuote(`: __dm__\n${script}`)} </dev/null 2>&1; echo "__dm_exit=$?" >&2; } | head -c ${n}`
     ].join("; ");
     return `sh -c ${shellQuote(inner)}`;
 }
