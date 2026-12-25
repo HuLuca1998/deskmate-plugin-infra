@@ -8,7 +8,7 @@ import test from "node:test";
 import { checkQuery } from "./query-rules.ts";
 import { blockedCommand } from "./redis.ts";
 import { joinArgv, readExit, shellQuote, wrapRemote } from "./shell.ts";
-import { crossDatabaseProblem, qualifiedDatabases, readOnlyProblem, splitSql } from "./sql.ts";
+import { readOnlyProblem, splitSql } from "./sql.ts";
 
 test("SQL 切分：引号、注释里的分号不算；DELIMITER；版本化注释保留", () => {
   assert.deepEqual(splitSql("select 1; select ';' ; -- a;b\nselect 2 # x;y\n"), ["select 1", "select ';'", "select 2"]);
@@ -41,16 +41,6 @@ test("只读判定：白名单放行；写、锁、INTO、CALL 都拦", () => {
     "",
   ])
     assert.ok(readOnlyProblem(bad), bad);
-});
-
-test("跨库：表位置上明写别的库拒绝；别名、字符串里的不算；系统库放行", () => {
-  assert.deepEqual(qualifiedDatabases("select u.id from app.users u join other.t on 1"), ["app", "other"]);
-  assert.deepEqual(qualifiedDatabases("select * from `other-db` . users"), ["other-db"]);
-  assert.equal(crossDatabaseProblem("select u.id from users u where note='x.y'", "app"), undefined);
-  assert.equal(crossDatabaseProblem("select * from app.users", "app"), undefined);
-  assert.equal(crossDatabaseProblem("select * from information_schema.tables", "app"), undefined);
-  assert.ok(crossDatabaseProblem("select * from billing.invoices", "app"));
-  assert.equal(crossDatabaseProblem("select * from billing.invoices", undefined), undefined);
 });
 
 /** 在本机 sh 里跑 printf：每个参数原样一行 */

@@ -162,6 +162,21 @@ test("远程命令里 AI 给的值都包在引号里：路径、模式、容器�
   assert.equal(f.calls.length, 4, "白名单外的命令不发出去");
 });
 
+test("db_query 的闸门接在连库之前：写语句、钉了库还查别的库，一个连接都不开就拒绝", async () => {
+  const f = fake();
+  const { db } = await seed(f);
+  const q = byName(allTools(f.env), "db_query");
+  const origin = { origin: { project: "p", resources: [db.id] } };
+  const w = await q.run({ sql: "select 1; delete from t" }, origin);
+  assert.equal(w.isError, true);
+  assert.match(text(w), /DELETE is not a read-only statement/);
+  const x = await q.run({ sql: "select * from t, billing.invoices" }, origin);
+  assert.equal(x.isError, true);
+  assert.match(text(x), /bound to database "orders"; "billing\." is not allowed/);
+  const many = await q.run({ sql: Array.from({ length: 11 }, () => "select 1").join(";") }, origin);
+  assert.match(text(many), /at most 10 statements/);
+});
+
 test("当路径用的参数以 - 开头：不能被 find / ls / grep 当成选项或表达式（find -delete）", async () => {
   const f = fake();
   const { web } = await seed(f);

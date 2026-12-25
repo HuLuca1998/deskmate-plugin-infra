@@ -1,4 +1,4 @@
-function scanQuoted(s, start) {
+export function scanQuoted(s, start) {
     const q = s[start];
     for(let i = start + 1; i < s.length; i++){
         const c = s[i];
@@ -13,15 +13,15 @@ function scanQuoted(s, start) {
     }
     return s.length;
 }
-const skipLine = (s, i)=>{
+export const skipLine = (s, i)=>{
     const j = s.indexOf("\n", i);
     return j < 0 ? s.length : j;
 };
-const skipBlock = (s, i)=>{
+export const skipBlock = (s, i)=>{
     const j = s.indexOf("*/", i + 2);
     return j < 0 ? s.length : j + 2;
 };
-const dashComment = (s, i)=>{
+export const dashComment = (s, i)=>{
     if (!s.startsWith("--", i)) return false;
     if (i + 2 >= s.length) return true;
     const c = s.charCodeAt(i + 2);
@@ -194,40 +194,6 @@ export function readOnlyProblem(stmt) {
     if (fn) return `${fn.toUpperCase()}() is not allowed in read-only queries (it takes locks, stalls the connection, reads server files or moves a sequence)`;
     if (/(?<![a-z0-9_$])last_insert_id\s*\(\s*[^)\s]/.test(kept)) return "LAST_INSERT_ID(expr) sets session state; not allowed in read-only queries";
     if (/(?<![a-z0-9_$])next\s+value\s+for(?![a-z0-9_$])/.test(kept)) return "NEXT VALUE FOR moves a sequence; not allowed in read-only queries";
-    return undefined;
-}
-export function qualifiedDatabases(stmt) {
-    const s = stripLiterals(stmt).replace(/\s*\.\s*/g, ".");
-    const tokens = s.match(/[A-Za-z0-9_$-][A-Za-z0-9_$.-]*/g) ?? [];
-    const out = [];
-    const kw = new Set([
-        "from",
-        "join",
-        "into",
-        "update",
-        "table"
-    ]);
-    for(let i = 0; i + 1 < tokens.length; i++){
-        if (!kw.has(tokens[i].toLowerCase())) continue;
-        const next = tokens[i + 1];
-        const dot = next.indexOf(".");
-        if (dot <= 0 || /^[0-9]/.test(next)) continue;
-        out.push(next.slice(0, dot));
-    }
-    return out;
-}
-const SYSTEM_DBS = new Set([
-    "information_schema",
-    "performance_schema",
-    "sys",
-    "mysql"
-]);
-export function crossDatabaseProblem(stmt, bound) {
-    if (!bound) return undefined;
-    for (const db of qualifiedDatabases(stmt)){
-        const low = db.toLowerCase();
-        if (low !== bound.toLowerCase() && !SYSTEM_DBS.has(low)) return `this connection is bound to database "${bound}"; "${db}." is not allowed`;
-    }
     return undefined;
 }
 export const quoteIdent = (name)=>`\`${name.replaceAll("`", "``")}\``;

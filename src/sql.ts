@@ -4,7 +4,7 @@
  */
 
 /** 从引号起点扫到闭合引号之后；没闭合回字符串末尾，残缺的交给数据库报错 */
-function scanQuoted(s: string, start: number): number {
+export function scanQuoted(s: string, start: number): number {
   const q = s[start];
   for (let i = start + 1; i < s.length; i++) {
     const c = s[i];
@@ -20,12 +20,12 @@ function scanQuoted(s: string, start: number): number {
   return s.length;
 }
 
-const skipLine = (s: string, i: number) => {
+export const skipLine = (s: string, i: number) => {
   const j = s.indexOf("\n", i);
   return j < 0 ? s.length : j;
 };
 
-const skipBlock = (s: string, i: number) => {
+export const skipBlock = (s: string, i: number) => {
   const j = s.indexOf("*/", i + 2);
   return j < 0 ? s.length : j + 2;
 };
@@ -34,7 +34,7 @@ const skipBlock = (s: string, i: number) => {
  * `--` 后面跟空白或行尾才是注释，`a--b` 里是两个减号。MySQL 把控制字符（\v、\f、\x01……、\x7f）也算空白：
  * 这里判得比它窄，两边看到的就不是同一条语句（它当注释丢掉的那段，这里当成语句的一部分去判）
  */
-const dashComment = (s: string, i: number) => {
+export const dashComment = (s: string, i: number) => {
   if (!s.startsWith("--", i)) return false;
   if (i + 2 >= s.length) return true;
   const c = s.charCodeAt(i + 2);
@@ -223,34 +223,6 @@ export function readOnlyProblem(stmt: string): string | undefined {
   if (fn) return `${fn.toUpperCase()}() is not allowed in read-only queries (it takes locks, stalls the connection, reads server files or moves a sequence)`;
   if (/(?<![a-z0-9_$])last_insert_id\s*\(\s*[^)\s]/.test(kept)) return "LAST_INSERT_ID(expr) sets session state; not allowed in read-only queries";
   if (/(?<![a-z0-9_$])next\s+value\s+for(?![a-z0-9_$])/.test(kept)) return "NEXT VALUE FOR moves a sequence; not allowed in read-only queries";
-  return undefined;
-}
-
-/** 表位置（FROM/JOIN/INTO/UPDATE/TABLE 之后）上明写的 `库.` 限定名 */
-export function qualifiedDatabases(stmt: string): string[] {
-  const s = stripLiterals(stmt).replace(/\s*\.\s*/g, ".");
-  const tokens = s.match(/[A-Za-z0-9_$-][A-Za-z0-9_$.-]*/g) ?? [];
-  const out: string[] = [];
-  const kw = new Set(["from", "join", "into", "update", "table"]);
-  for (let i = 0; i + 1 < tokens.length; i++) {
-    if (!kw.has((tokens[i] as string).toLowerCase())) continue;
-    const next = tokens[i + 1] as string;
-    const dot = next.indexOf(".");
-    if (dot <= 0 || /^[0-9]/.test(next)) continue;
-    out.push(next.slice(0, dot));
-  }
-  return out;
-}
-
-/** 连接钉了库时，拒绝明写别的库；系统库（看状态要用）放行 */
-const SYSTEM_DBS = new Set(["information_schema", "performance_schema", "sys", "mysql"]);
-export function crossDatabaseProblem(stmt: string, bound: string | undefined): string | undefined {
-  if (!bound) return undefined;
-  for (const db of qualifiedDatabases(stmt)) {
-    const low = db.toLowerCase();
-    if (low !== bound.toLowerCase() && !SYSTEM_DBS.has(low))
-      return `this connection is bound to database "${bound}"; "${db}." is not allowed`;
-  }
   return undefined;
 }
 

@@ -5,7 +5,8 @@
  */
 import { clip, type Env, int, needOperate, OUT, openMysql, optStr, pick, reqStr, table, type ToolSpec, tool } from "./kit.ts";
 import type { Limits, MysqlSession, ResultSet } from "./mysql.ts";
-import { crossDatabaseProblem, quoteIdent, quoteString, readOnlyProblem, splitSql } from "./sql.ts";
+import { crossDatabaseProblem } from "./sql-scope.ts";
+import { quoteIdent, quoteString, readOnlyProblem, splitSql } from "./sql.ts";
 import type { Role } from "./store.ts";
 import { InputError, type MysqlConn } from "./types.ts";
 

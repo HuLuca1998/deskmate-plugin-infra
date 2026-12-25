@@ -1,5 +1,6 @@
 import { clip, int, needOperate, OUT, openMysql, optStr, pick, reqStr, table, tool } from "./kit.js";
-import { crossDatabaseProblem, quoteIdent, quoteString, readOnlyProblem, splitSql } from "./sql.js";
+import { crossDatabaseProblem } from "./sql-scope.js";
+import { quoteIdent, quoteString, readOnlyProblem, splitSql } from "./sql.js";
 import { InputError } from "./types.js";
 const CONN = {
     type: "string",
