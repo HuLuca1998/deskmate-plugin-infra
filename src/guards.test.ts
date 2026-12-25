@@ -308,3 +308,10 @@ test("MySQL 明文密码插件：加密了但证书没验过就不给（中间�
   // 挑战应答的插件不受影响
   assert.equal(scramble("mysql_native_password", "pw", nonce, false).length, 20);
 });
+
+test("完整认证直接发明文密码：只在连接加密、证书也验过时才行", async () => {
+  const { clearPasswordAllowed } = await import("./mysql.ts");
+  assert.equal(clearPasswordAllowed(true, true), true);
+  assert.equal(clearPasswordAllowed(true, false), false, "握上了手但证书没验：不发明文");
+  assert.equal(clearPasswordAllowed(false, false), false);
+});

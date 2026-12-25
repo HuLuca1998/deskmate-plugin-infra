@@ -226,6 +226,15 @@ const xor = (a: Buffer, b: Buffer) => Buffer.from(a.map((v, i) => v ^ (b[i % b.l
  * 加密但没验证书时对面可能是中间人：它只要回一个「换成 mysql_clear_password」的包，密码就明文交过去了，
  * 所以明文密码只在验过证书时给（mysql 命令行同样要显式开 --enable-cleartext-plugin 才肯）。
  */
+/**
+ * caching_sha2 的完整认证能不能直接发明文密码：只有连接加密了、证书也验过才行。
+ * 这里的 TLS 默认不验证书（自签证书很常见），只握上手不代表对面是那台服务器：顶替了地址的机器出一张自签证书、
+ * 回一句「要完整认证」就能拿到明文。没验过就走服务器公钥加密那条路，和没开 TLS 时一样。
+ */
+export function clearPasswordAllowed(secure: boolean, verified: boolean): boolean {
+  return secure && verified;
+}
+
 export function scramble(plugin: string, password: string, nonce: Buffer, secure: boolean, verified = false): Buffer {
   if (!password) return Buffer.alloc(0);
   const pw = Buffer.from(password, "utf8");
@@ -487,7 +496,8 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
     if (h === 0x01 && plugin === "caching_sha2_password") {
       if (p[1] === 0x03) continue; // 快速认证过了，下一个包是 OK
       if (p[1] === 0x04) {
-        if (secure) io.write(Buffer.concat([Buffer.from(o.password, "utf8"), Buffer.from([0])]));
+        if (clearPasswordAllowed(secure, verified))
+          io.write(Buffer.concat([Buffer.from(o.password, "utf8"), Buffer.from([0])]));
         else {
           io.write(Buffer.from([0x02]));
           const key = await io.read();

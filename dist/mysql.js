@@ -204,6 +204,9 @@ const sha = (alg, ...parts)=>{
     return h.digest();
 };
 const xor = (a, b)=>Buffer.from(a.map((v, i)=>v ^ (b[i % b.length] ?? 0)));
+export function clearPasswordAllowed(secure, verified) {
+    return secure && verified;
+}
 export function scramble(plugin, password, nonce, secure, verified = false) {
     if (!password) return Buffer.alloc(0);
     const pw = Buffer.from(password, "utf8");
@@ -465,7 +468,7 @@ async function handshake(io, o) {
         if (h === 0x01 && plugin === "caching_sha2_password") {
             if (p[1] === 0x03) continue;
             if (p[1] === 0x04) {
-                if (secure) io.write(Buffer.concat([
+                if (clearPasswordAllowed(secure, verified)) io.write(Buffer.concat([
                     Buffer.from(o.password, "utf8"),
                     Buffer.from([
                         0
