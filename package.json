@@ -1,6 +1,6 @@
 {
   "name": "deskmate-plugin-infra",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Servers & Data plugin for Deskmate: agents read servers, MySQL and Redis safely; operating needs the owner's OK every time",
   "type": "module",
   "license": "MIT",
