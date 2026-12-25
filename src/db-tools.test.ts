@@ -177,11 +177,11 @@ test("握手的时限接在工具开连接的地方：端口通了但对面不�
     for (let i = 0; i < 20; i++) await Promise.resolve();
   };
   const watch = (p: Promise<unknown>) => {
-    const state = { error: undefined as Error | undefined };
+    let error = "";
     p.catch((e: Error) => {
-      state.error = e;
+      error = e.message;
     });
-    return state;
+    return { message: () => error };
   };
   const a = watch(openMysql(env, direct, "read"));
   const b = watch(openMysql(env, tunnelled, "read"));
@@ -189,13 +189,13 @@ test("握手的时限接在工具开连接的地方：端口通了但对面不�
   await settle();
   t.mock.timers.tick(9900);
   await settle();
-  assert.equal(a.error, undefined, "还没到 10 秒");
+  assert.equal(a.message(), "", "还没到 10 秒");
   t.mock.timers.tick(200);
   await settle();
-  assert.match(a.error?.message ?? "", /no MySQL handshake within 10s/);
-  assert.match(c.error?.message ?? "", /Redis did not reply within 10s/);
-  assert.equal(b.error, undefined, "经隧道的多等 10 秒（ssh 自己连服务器的时间）");
+  assert.match(a.message(), /no MySQL handshake within 10s/);
+  assert.match(c.message(), /Redis did not reply within 10s/);
+  assert.equal(b.message(), "", "经隧道的多等 10 秒（ssh 自己连服务器的时间）");
   t.mock.timers.tick(10000);
   await settle();
-  assert.match(b.error?.message ?? "", /no MySQL handshake within 20s/);
+  assert.match(b.message(), /no MySQL handshake within 20s/);
 });
