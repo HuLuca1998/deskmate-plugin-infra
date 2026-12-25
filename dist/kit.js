@@ -1,5 +1,5 @@
 import net from "node:net";
-import { mysqlConnect } from "./mysql.js";
+import { HANDSHAKE_TIMEOUT_MS, mysqlConnect } from "./mysql.js";
 import { redisConnect } from "./redis.js";
 import { sshRun, sshTunnel, tcpConnect } from "./ssh.js";
 import { InputError } from "./types.js";
@@ -141,6 +141,7 @@ function stopOnAbort(env, link) {
     }
     return link;
 }
+const handshakeMs = (c)=>c.via ? HANDSHAKE_TIMEOUT_MS + 10000 : HANDSHAKE_TIMEOUT_MS;
 const serverName = (host)=>net.isIP(host) ? {} : {
         servername: host
     };
@@ -163,7 +164,8 @@ export async function openMysql(env, c, role) {
             database: c.database
         } : {},
         tls: c.tls,
-        ...serverName(c.host)
+        ...serverName(c.host),
+        timeoutMs: handshakeMs(c)
     }));
 }
 export async function openRedis(env, c, role) {

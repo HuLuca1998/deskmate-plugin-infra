@@ -8,210 +8,19 @@
 import crypto from "node:crypto";
 import type { Duplex } from "node:stream";
 import tls from "node:tls";
+import { CAP, Cur, lenencInt, MAX_PACKET, MysqlError, PacketIO, readError } from "./mysql-wire.ts";
 import type { Tls } from "./types.ts";
 
-const CAP = {
-  LONG_PASSWORD: 0x1,
-  LONG_FLAG: 0x4,
-  CONNECT_WITH_DB: 0x8,
-  PROTOCOL_41: 0x200,
-  SSL: 0x800,
-  TRANSACTIONS: 0x2000,
-  SECURE_CONNECTION: 0x8000,
-  MULTI_RESULTS: 0x20000,
-  PLUGIN_AUTH: 0x80000,
-  PLUGIN_AUTH_LENENC: 0x200000,
-};
+export { MysqlError } from "./mysql-wire.ts";
+
 const MORE_RESULTS = 0x0008;
-const MAX_PACKET = 0xffffff;
 /** utf8mb4_general_ci：5.5 起都认 */
 const CHARSET = 45;
 const BINARY_CHARSET = 63;
-
-export class MysqlError extends Error {
-  readonly code: number;
-  readonly state: string;
-  constructor(code: number, state: string, message: string) {
-    super(message);
-    this.code = code;
-    this.state = state;
-  }
-}
-
-/** 读包体用的游标 */
-class Cur {
-  pos = 0;
-  readonly b: Buffer;
-  constructor(b: Buffer) {
-    this.b = b;
-  }
-  u8() {
-    return this.b[this.pos++] ?? 0;
-  }
-  u16() {
-    const v = this.b.readUInt16LE(this.pos);
-    this.pos += 2;
-    return v;
-  }
-  u32() {
-    const v = this.b.readUInt32LE(this.pos);
-    this.pos += 4;
-    return v;
-  }
-  bytes(n: number) {
-    const v = this.b.subarray(this.pos, this.pos + n);
-    this.pos += n;
-    return v;
-  }
-  nul() {
-    let end = this.b.indexOf(0, this.pos);
-    if (end < 0) end = this.b.length;
-    const v = this.b.subarray(this.pos, end);
-    this.pos = end + 1;
-    return v;
-  }
-  /** 长度编码整数；行里 0xfb 是 NULL，回 -1 */
-  lenenc(): number {
-    const f = this.u8();
-    if (f < 0xfb) return f;
-    if (f === 0xfb) return -1;
-    if (f === 0xfc) return this.u16();
-    if (f === 0xfd) {
-      const v = this.b.readUIntLE(this.pos, 3);
-      this.pos += 3;
-      return v;
-    }
-    const v = Number(this.b.readBigUInt64LE(this.pos));
-    this.pos += 8;
-    return v;
-  }
-  lenencBytes(): Buffer | null {
-    const n = this.lenenc();
-    return n < 0 ? null : this.bytes(n);
-  }
-  rest() {
-    return this.b.subarray(this.pos);
-  }
-  get done() {
-    return this.pos >= this.b.length;
-  }
-}
-
-function lenencInt(n: number): Buffer {
-  if (n < 0xfb) return Buffer.from([n]);
-  if (n < 0x10000) return Buffer.from([0xfc, n & 0xff, n >> 8]);
-  const b = Buffer.alloc(4);
-  b[0] = 0xfd;
-  b.writeUIntLE(n, 1, 3);
-  return b;
-}
-
-/** 包的收发：3 字节长度 + 1 字节序号；≥16MB 的包拆开再拼回来 */
-class PacketIO {
-  private buf: Buffer = Buffer.alloc(0);
-  private wait: { ok: (b: Buffer) => void; fail: (e: Error) => void } | undefined;
-  private failure: Error | undefined;
-  private stream: Duplex;
-  seq = 0;
-  private readonly onData = (d: Buffer) => {
-    this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
-    this.pump();
-  };
-  private readonly onEnd = () => this.fail(new Error("connection closed by the server"));
-  private readonly onError = (e: Error) => this.fail(e);
-
-  constructor(stream: Duplex) {
-    this.stream = stream;
-    this.attach(stream);
-  }
-
-  attach(stream: Duplex) {
-    this.stream = stream;
-    stream.on("data", this.onData);
-    stream.on("end", this.onEnd);
-    stream.on("close", this.onEnd);
-    stream.on("error", this.onError);
-  }
-
-  detach() {
-    this.stream.off("data", this.onData);
-    this.stream.off("end", this.onEnd);
-    this.stream.off("close", this.onEnd);
-    this.stream.off("error", this.onError);
-  }
-
-  get raw() {
-    return this.stream;
-  }
-
-  fail(e: Error) {
-    if (!this.failure) this.failure = e;
-    const w = this.wait;
-    this.wait = undefined;
-    w?.fail(e);
-  }
-
-  /** 拼好一个完整的包（跨 16MB 的也拼起来）；不够就等 */
-  private take(): Buffer | undefined {
-    const parts: Buffer[] = [];
-    let off = 0;
-    for (;;) {
-      if (this.buf.length < off + 4) return undefined;
-      const len = this.buf.readUIntLE(off, 3);
-      if (this.buf.length < off + 4 + len) return undefined;
-      parts.push(this.buf.subarray(off + 4, off + 4 + len));
-      this.seq = ((this.buf[off + 3] ?? 0) + 1) & 0xff;
-      off += 4 + len;
-      if (len < MAX_PACKET) break;
-    }
-    this.buf = this.buf.subarray(off);
-    return parts.length === 1 ? (parts[0] as Buffer) : Buffer.concat(parts);
-  }
-
-  private pump() {
-    if (!this.wait) return;
-    const p = this.take();
-    if (!p) return;
-    const w = this.wait;
-    this.wait = undefined;
-    w.ok(p);
-  }
-
-  read(): Promise<Buffer> {
-    const p = this.take();
-    if (p) return Promise.resolve(p);
-    if (this.failure) return Promise.reject(this.failure);
-    return new Promise((ok, fail) => {
-      this.wait = { ok, fail };
-    });
-  }
-
-  write(payload: Buffer) {
-    let off = 0;
-    for (;;) {
-      const len = Math.min(MAX_PACKET, payload.length - off);
-      const head = Buffer.alloc(4);
-      head.writeUIntLE(len, 0, 3);
-      head[3] = this.seq;
-      this.seq = (this.seq + 1) & 0xff;
-      this.stream.write(Buffer.concat([head, payload.subarray(off, off + len)]));
-      off += len;
-      if (len < MAX_PACKET) break;
-    }
-  }
-}
-
-function readError(p: Buffer): MysqlError {
-  const c = new Cur(p);
-  c.u8();
-  const code = c.u16();
-  let state = "HY000";
-  if (p[c.pos] === 0x23) {
-    c.u8();
-    state = c.bytes(5).toString();
-  }
-  return new MysqlError(code, state, `MySQL ${code} (${state}): ${c.rest().toString("utf8")}`);
-}
+/** 连上端口后，握手 + 认证最多等这么久（对面接了 TCP 却不按 MySQL 协议说话时，不然会一直挂到宿主把命令掐掉） */
+export const HANDSHAKE_TIMEOUT_MS = 10000;
+/** 认证途中服务器最多让换几次插件：正常是 0 或 1 次 */
+const MAX_AUTH_SWITCHES = 3;
 
 const sha = (alg: string, ...parts: Buffer[]) => {
   const h = crypto.createHash(alg);
@@ -287,17 +96,22 @@ export interface ConnectOptions {
   database?: string;
   tls: Tls;
   servername?: string;
+  /** 握手 + 认证的时限（毫秒），默认 HANDSHAKE_TIMEOUT_MS */
+  timeoutMs?: number;
 }
 
-const BLOBISH = new Set([0x0f, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe]);
+/** 这些类型在二进制字符集下是原始字节，显示成十六进制：各种 BLOB、VARCHAR / CHAR(BINARY)、BIT、GEOMETRY */
+const BLOBISH = new Set([0x0f, 0x10, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff]);
 
-function cell(v: Buffer | null, col: Column, maxCell: number): string | null {
+export function cell(v: Buffer | null, col: Column, maxCell: number): string | null {
   if (v === null) return null;
   if (col.binary) {
     const n = Math.max(1, Math.floor(maxCell / 2) - 1);
     const hex = v.subarray(0, n).toString("hex");
     return v.length > n ? `0x${hex}…(${v.length} bytes)` : `0x${hex}`;
   }
+  // 很大的格子只解开头那一截：整格转成字符串再截，一格几 MB 就白拷几 MB
+  if (v.length > maxCell * 4) return `${v.subarray(0, maxCell * 4).toString("utf8").slice(0, maxCell)}…(cut; ${v.length} bytes in total)`;
   const s = v.toString("utf8");
   return s.length > maxCell ? `${s.slice(0, maxCell)}…(+${s.length - maxCell} chars)` : s;
 }
@@ -321,6 +135,16 @@ export class MysqlSession {
     if (this.broken) throw new Error("connection already closed");
     this.io.seq = 0;
     this.io.write(Buffer.concat([Buffer.from([0x03]), Buffer.from(sql, "utf8")]));
+    try {
+      return await this.results(limits);
+    } catch (e) {
+      // 服务器回的错（语法、权限）之后连接照常能用；别的错（包残缺、连接断了）之后读到哪儿了说不清，这条连接不能再用
+      if (!(e instanceof MysqlError)) this.destroy();
+      throw e;
+    }
+  }
+
+  private async results(limits: Limits): Promise<ResultSet[]> {
     const sets: ResultSet[] = [];
     let budget = limits.maxBytes;
     for (;;) {
@@ -377,13 +201,28 @@ export class MysqlSession {
     }
   }
 
+  /**
+   * 好好告别：发 COM_QUIT、把写端关掉，等对面关；300 毫秒没关再硬断。
+   * 写完就硬断的话 QUIT 多半没发出去（TLS、ssh 隧道上尤其），服务器每次都记一笔 Aborted_clients。
+   */
   async close() {
     if (this.broken) return;
+    this.broken = true;
+    const raw = this.io.raw;
+    this.io.fail(new Error("connection closed"));
+    this.io.detach();
+    // 告别途中的错没人要听，但不能没人接（没人接的 error 会让进程崩）
+    raw.on("error", () => {});
+    const hard = setTimeout(() => raw.destroy(), 300);
+    hard.unref();
+    raw.once("close", () => clearTimeout(hard));
     try {
       this.io.seq = 0;
       this.io.write(Buffer.from([0x01]));
-    } catch {}
-    this.destroy();
+      raw.end();
+    } catch {
+      raw.destroy();
+    }
   }
 
   destroy() {
@@ -395,15 +234,26 @@ export class MysqlSession {
   }
 }
 
-/** 握手 + 认证；失败时把底下的流也关掉 */
+/** 握手 + 认证，整个过程有时限；失败时把底下的流也关掉 */
 export async function mysqlConnect(o: ConnectOptions): Promise<MysqlSession> {
   const io = new PacketIO(o.stream);
+  const ms = o.timeoutMs ?? HANDSHAKE_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_ok, fail) => {
+    timer = setTimeout(
+      () => fail(new Error(`the port answered, but there was no MySQL handshake within ${Math.round(ms / 100) / 10}s. Is it really MySQL on that port (not HTTP or Redis), and is a firewall letting the packets through?`)),
+      ms,
+    );
+  });
   try {
-    return await handshake(io, o);
+    return await Promise.race([handshake(io, o), late]);
   } catch (e) {
     io.detach();
     io.raw.destroy();
+    o.stream.destroy();
     throw e;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -412,7 +262,7 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
   if (hello[0] === 0xff) throw readError(hello);
   const c = new Cur(hello);
   const proto = c.u8();
-  if (proto !== 10) throw new Error(`unsupported MySQL protocol ${proto}`);
+  if (proto !== 10) throw new Error(`unsupported MySQL protocol ${proto} (is this really a MySQL server?)`);
   const serverVersion = c.nul().toString();
   const connectionId = c.u32();
   const part1 = c.bytes(8);
@@ -425,8 +275,8 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
     c.u16();
     caps |= c.u16() << 16;
     const authLen = c.u8();
-    c.bytes(10);
-    if (caps & CAP.SECURE_CONNECTION) part2 = c.bytes(Math.max(13, authLen - 8));
+    c.atMost(10);
+    if (caps & CAP.SECURE_CONNECTION) part2 = c.atMost(Math.max(13, authLen - 8));
     if (caps & CAP.PLUGIN_AUTH) plugin = c.nul().toString() || plugin;
   }
   let nonce: Buffer = Buffer.concat([part1, part2]).subarray(0, 20);
@@ -450,10 +300,14 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
     io.detach();
     // MySQL 自动生成的证书是自签的：和 mysql 客户端的 --ssl-mode=REQUIRED 一样只加密、不验证 CA
     const sock = tls.connect({ socket: o.stream, rejectUnauthorized: false, ...(o.servername ? { servername: o.servername } : {}) });
+    // 这一段 io 不在听：流要是先断了，得有人把等着的握手叫醒
+    const gone = () => sock.destroy(new Error("connection closed during the TLS handshake"));
+    o.stream.once("close", gone);
     await new Promise<void>((ok, fail) => {
       sock.once("secureConnect", () => ok());
       sock.once("error", fail);
     });
+    o.stream.off("close", gone);
     io.attach(sock);
     io.seq = seq;
     secure = true;
@@ -478,13 +332,15 @@ async function handshake(io: PacketIO, o: ConnectOptions): Promise<MysqlSession>
     ]),
   );
 
+  let switches = 0;
   for (;;) {
     const p = await io.read();
     const h = p[0];
     if (h === 0x00) return new MysqlSession(io, connectionId, serverVersion, secure);
     if (h === 0xff) throw readError(p);
     if (h === 0xfe) {
-      // 换认证插件：带新的 nonce
+      // 换认证插件：带新的 nonce。正常最多一次；一直让换的不是正经服务器
+      if (++switches > MAX_AUTH_SWITCHES) throw new Error("the server keeps asking to switch the authentication plugin; giving up");
       const s = new Cur(p);
       s.u8();
       plugin = s.nul().toString();

@@ -128,7 +128,7 @@ test("db_tables / db_schema / db_status：表、建表语句、现场", async ()
 test("db_query：限行、截长格、二进制显示成十六进制；截断后连接照常能用", async () => {
   const r = await call("db_query", { connection: "db", sql: "select id, note, payload from orders order by id", max_rows: 50 });
   assert.match(r.text, /stopped after 50 rows/);
-  assert.match(r.text, /…\(\+\d+ chars\)/, "5000 个字的格子被截");
+  assert.match(r.text, /…\((\+\d+ chars|cut; \d+ bytes in total)\)/, "5000 个字的格子被截");
   assert.match(r.text, /0xdeadbeef00ff/);
   const again = await call("db_query", { connection: "db", sql: "select count(*) n from orders" });
   assert.match(again.text, /n\n5000/);

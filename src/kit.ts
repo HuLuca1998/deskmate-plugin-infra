@@ -4,7 +4,7 @@
  */
 import net from "node:net";
 import type { Audit } from "./audit.ts";
-import { type MysqlSession, mysqlConnect } from "./mysql.ts";
+import { HANDSHAKE_TIMEOUT_MS, type MysqlSession, mysqlConnect } from "./mysql.ts";
 import { type RedisSession, redisConnect } from "./redis.ts";
 import { type Link, type SshTarget, sshRun, sshTunnel, tcpConnect } from "./ssh.ts";
 import type { ConnStore, Role } from "./store.ts";
@@ -186,6 +186,9 @@ function stopOnAbort(env: Env, link: Link): Link {
   return link;
 }
 
+/** 握手的时限：经隧道的要把 ssh 自己连那台服务器的时间（ConnectTimeout 10 秒）也算进去 */
+const handshakeMs = (c: MysqlConn | RedisConn) => (c.via ? HANDSHAKE_TIMEOUT_MS + 10000 : HANDSHAKE_TIMEOUT_MS);
+
 /** TLS 的 SNI 只能是域名，IP 不给 */
 const serverName = (host: string) => (net.isIP(host) ? {} : { servername: host });
 
@@ -210,6 +213,7 @@ export async function openMysql(env: Env, c: MysqlConn, role: Role): Promise<Mys
       ...(c.database ? { database: c.database } : {}),
       tls: c.tls,
       ...serverName(c.host),
+      timeoutMs: handshakeMs(c),
     }),
   );
 }
