@@ -177,6 +177,20 @@ test("db_query 的闸门接在连库之前：写语句、钉了库还查别的�
   assert.match(text(many), /at most 10 statements/);
 });
 
+test("server_query 读文件的程序：发出去的命令带着类型检查；/proc/kmsg 一条 ssh 都不发", async () => {
+  const f = fake();
+  const { web } = await seed(f);
+  const q = byName(allTools(f.env), "server_query");
+  const origin = { origin: { project: "p", resources: [web.id] } };
+  await q.run({ argv: ["cat", "/etc/hosts"] }, origin);
+  assert.match(f.calls[0]?.command ?? "", /only regular files can be read/);
+  await q.run({ argv: ["uptime"] }, origin);
+  assert.doesNotMatch(f.calls[1]?.command ?? "", /only regular files can be read/);
+  const k = await q.run({ argv: ["cat", "/proc/kmsg"] }, origin);
+  assert.equal(k.isError, true);
+  assert.equal(f.calls.length, 2);
+});
+
 test("当路径用的参数以 - 开头：不能被 find / ls / grep 当成选项或表达式（find -delete）", async () => {
   const f = fake();
   const { web } = await seed(f);

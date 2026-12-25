@@ -1,5 +1,5 @@
 import { int, needOperate, OUT, optStr, pick, reqPath, reqStr, sshTarget, tool } from "./kit.js";
-import { checkQuery, QUERY_PROGRAMS } from "./query-rules.js";
+import { checkQuery, fileGuard, QUERY_PROGRAMS } from "./query-rules.js";
 import { joinArgv, shellQuote as q, wrapRemote } from "./shell.js";
 import { explainSsh } from "./ssh.js";
 import { InputError } from "./types.js";
@@ -558,7 +558,9 @@ $D stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t
             const c = server(o, a.connection);
             const checked = checkQuery(a.argv);
             if ("error" in checked) throw new InputError(checked.error);
-            const r = await remote(env, c, joinArgv(checked.argv), {
+            const guard = fileGuard(checked.argv);
+            if ("error" in guard) throw new InputError(guard.error);
+            const r = await remote(env, c, guard.script + joinArgv(checked.argv), {
                 maxBytes: OUT.max
             });
             const code = r.code && r.code !== 0 ? `\n[exit ${r.code}]` : "";

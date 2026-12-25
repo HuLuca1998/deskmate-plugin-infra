@@ -2,7 +2,16 @@
  * server_query 的只读命令白名单（adr-032 §5.1.1）。参数是 argv，每段都会过 shellQuote，
  * 管道、重定向、`;`、`$()` 没机会出现；这里只管「这个程序带这些参数是不是只读」。
  * awk sed perl python sh bash tee xargs 永远不进来：它们都能写文件或执行任意代码。
+ *
+ * 每个程序怎么管：
+ * - 白名单（只认列出来的参数，别的一律拒绝）：curl、openssl、systemctl、date、ip、top、ping、nginx、crontab、hostname、
+ *   docker（子命令白名单；compose 子命令前的全局参数也是白名单）。
+ * - 黑名单（列出不许的，见 DENIED）：tail、find、journalctl、dmesg、ss、sar、file、pidstat、lsof。
+ *   这几个的参数大多是筛选条件，白名单列不完；依据的是 coreutils 9、findutils 4.9、systemd 255、util-linux 2.39、
+ *   iproute2 6、sysstat 12、lsof 4.9x 的手册，程序升级加了能写、能执行的参数要跟着补。
+ * - 直接放（没有能写、能执行的参数）：其余的。
  */
+import { shellQuote } from "./shell.ts";
 
 type Check = (args: string[]) => string[] | string;
 
@@ -13,28 +22,52 @@ const flag = (a: string) => (a.startsWith("-") ? (a.split("=")[0] as string) : "
 
 /**
  * 出现了这些参数就拒绝；以 * 结尾的按前缀比。宁可错拒不可漏放：
- * - 短参数（-o）：连写（-fn）和值粘在后面（-o/tmp/x、-d@file）都算，所以看开头那一串字母里有没有它；
- * - 长参数（--output）：getopt 认唯一前缀的缩写（--outp），所以写了 4 个字符以上、是它前缀的也算。
+ * - 短参数（-o）：连写（-fn、-4o、-10f）和值粘在后面（-o/tmp/x）都算，所以把 - 后面的字符逐个看，
+ *   不管夹着数字还是别的；碰到 valued 里的字母就停（它带值，后面是值不是开关，-ufoo 里的 f 不算）；
+ * - 长参数（--output）：getopt 认唯一前缀的缩写（--outp、--s），所以 -- 后面写了至少一个字符、是它前缀的也算。
  */
-function deny(list: string[], why = "not allowed in read-only mode"): Check {
+function deny(list: string[], why = "not allowed in read-only mode", valued = ""): Check {
+  const shorts = new Set(list.filter((d) => d.length === 2 && !d.startsWith("--")).map((d) => d[1] as string));
   return (args) => {
     for (const a of args) {
       const f = flag(a);
       if (!f) continue;
-      // 连写里可以夹着数字开关（curl -4o）、# 这类：整串都看，不能见到一个不是字母的就不查了
-      const cluster = f.startsWith("--") ? "" : (/^-([A-Za-z0-9#:]+)/.exec(a)?.[1] ?? "");
       for (const d of list) {
         const name = d.endsWith("*") ? d.slice(0, -1) : d;
-        const long = name.startsWith("--");
         const hit = d.endsWith("*") ? f.startsWith(name) : f === d;
-        const abbreviated = long && f.startsWith("--") && f.length >= 4 && name.startsWith(f);
-        const short = !long && d.length === 2 && cluster.includes(d[1] as string);
-        if (hit || abbreviated || short) return `${d} is ${why}`;
+        const abbreviated = name.startsWith("--") && f.startsWith("--") && f.length >= 3 && name.startsWith(f);
+        if (hit || abbreviated) return `${d} is ${why}`;
+      }
+      if (a.startsWith("--")) continue;
+      for (const ch of a.slice(1)) {
+        if (shorts.has(ch)) return `-${ch} is ${why}`;
+        if (valued.includes(ch)) break;
       }
     }
     return args;
   };
 }
+
+/** 用黑名单管的程序：不许的参数、理由、哪些短参数带值。导出给测试按规则生成变体 */
+export const DENIED: Record<string, { list: string[]; why?: string; valued?: string }> = {
+  pidstat: { list: ["-e"], why: "not allowed (runs a program)", valued: "CGpTU" },
+  ss: { list: ["-K", "--kill", "-D", "--diag"], why: "not allowed (closes sockets or writes a file)", valued: "fAFN" },
+  tail: { list: ["-f", "-F", "--follow", "--retry"], why: "not allowed (must end)", valued: "cns" },
+  file: { list: ["-C", "--compile"], valued: "eFfmP" },
+  sar: { list: ["-o"], why: "not allowed (writes a file)", valued: "fseinPIjm" },
+  dmesg: { list: ["-c", "-C", "-D", "-E", "-n", "--clear", "--read-clear", "--console-*", "-w", "-W", "--follow*"], valued: "Ffls" },
+  find: { list: ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint*", "-fls"] },
+  journalctl: {
+    list: ["--rotate", "--vacuum-*", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "--cursor-file", "-f", "--follow"],
+    valued: "noutpgcSUbDMF",
+  },
+  // -D 在非 Linux 的 lsof 上会建设备缓存文件；-r / +r 一直重复
+  lsof: { list: ["-D", "-r"], why: "not allowed (writes a cache file, or repeats forever)", valued: "cdgikmpsSTuFoAefL" },
+};
+const denied = (prog: string): Check => {
+  const d = DENIED[prog] as { list: string[]; why?: string; valued?: string };
+  return deny(d.list, d.why, d.valued);
+};
 
 /**
  * systemctl：动词之外的词都是单元名，所以「第一个不带 - 的词」不能是某个参数的值
@@ -57,24 +90,32 @@ function systemctl(args: string[]): string[] | string {
     return `${a} is not allowed here; write short options with the value attached (-n50, -pMainPID) or use --lines=50`;
   }
   const v = args.find((a) => !a.startsWith("-"));
-  if (!v || !SYSTEMCTL_VERBS.includes(v)) return `allowed: ${SYSTEMCTL_VERBS.join(", ")}`;
+  // 没有动词、只有上面放过的参数（systemctl --failed）：等于 list-units
+  if (v !== undefined && !SYSTEMCTL_VERBS.includes(v)) return `allowed: ${SYSTEMCTL_VERBS.join(", ")}`;
   return args;
 }
 
-/** date：带值的 -d -r -f 只是换个时间来显示；别的不带 - 或 + 的词会被当成要设的时间 */
+/**
+ * date 用白名单：--s 这种缩写、-f 配一个裸的时间（BSD）都能改系统时钟，黑名单堵不完。
+ * 只认「怎么显示」的参数；别的不带 + 的词会被当成要设的时间。
+ */
+const DATE_PLAIN = new Set(["-u", "--utc", "--universal", "-R", "--rfc-email", "--rfc-2822", "-j", "--debug"]);
+const DATE_VALUED = new Set(["-d", "--date", "-r", "--reference"]);
 function date(args: string[]): string[] | string {
-  const bad = deny(["-s", "--set"], "not allowed (sets the clock)")(args);
-  if (typeof bad === "string") return bad;
   for (let i = 0; i < args.length; i++) {
     const a = args[i] as string;
-    if (["-d", "-r", "-f", "--date", "--reference", "--file"].includes(a)) i++;
-    else if (!a.startsWith("-") && !a.startsWith("+")) return "a bare time sets the clock; use +FORMAT or -d STRING";
+    if (a.startsWith("+")) continue;
+    if (DATE_PLAIN.has(a) || /^-I[a-z]*$/.test(a) || /^--iso-8601(=[a-z]+)?$/.test(a) || /^--rfc-3339=[a-z]+$/.test(a)) continue;
+    if (/^--(date|reference)=/.test(a)) continue;
+    if (DATE_VALUED.has(a)) {
+      if (args[++i] === undefined) return `${a} needs a value`;
+      continue;
+    }
+    if (!a.startsWith("-")) return "a bare time sets the clock; use +FORMAT or -d STRING";
+    return `${a} is not on the read-only list for date. Allowed: +FORMAT ${[...DATE_PLAIN].join(" ")} -I[FMT] --iso-8601[=FMT] --rfc-3339=FMT and, followed by a value, ${[...DATE_VALUED].join(" ")}`;
   }
   return args;
 }
-
-const withFlag = (args: string[], f: string, ...more: string[]) =>
-  args.includes(f) ? args : [f, ...more, ...args];
 
 const DOCKER_SUB: Record<string, string[] | true> = {
   ps: true,
@@ -99,7 +140,7 @@ const COMPOSE_VALUED = new Set(["-f", "--file", "-p", "--project-name", "--proje
 function docker(args: string[]): string[] | string {
   const sub = args[0];
   if (!sub || sub.startsWith("-")) return "start with a subcommand (global docker options are not allowed)";
-  const rule = DOCKER_SUB[sub];
+  const rule = Object.hasOwn(DOCKER_SUB, sub) ? DOCKER_SUB[sub] : undefined;
   if (!rule) return `docker ${sub} is not read-only; allowed: ${Object.keys(DOCKER_SUB).join(", ")}`;
   let rest = args.slice(1);
   let action = sub;
@@ -121,7 +162,7 @@ function docker(args: string[]): string[] | string {
     own = i + 1;
   }
   if (action === "logs") {
-    const bad = deny(["-f", "--follow"], "not allowed (logs must end)")(rest.slice(own));
+    const bad = deny(["-f", "--follow"], "not allowed (logs must end)", "n")(rest.slice(own));
     if (typeof bad === "string") return bad;
   }
   if (action === "config") {
@@ -174,25 +215,56 @@ function curl(args: string[]): string[] | string {
   return ["--max-time", "15", "--proto", "=http,https", "--proto-redir", "=http,https", ...args];
 }
 
+/**
+ * ip 用白名单：-batch 从文件里读命令执行；带值的全局参数（-n、-f）会把后面的词挤错位。
+ * 动作只认全拼的 show / list / get：iproute2 按前缀认词，`ip link s eth0 down` 的 s 是 set。
+ */
+const IP_FLAGS = new Set(["-4", "-6", "-0", "-br", "-brief", "-o", "-oneline", "-s", "-stats", "-statistics", "-d", "-details", "-j", "-json", "-p", "-pretty", "-h", "-human", "-human-readable", "-c", "-color", "-a", "-all", "-t", "-timestamp", "-ts", "-tshort", "-r", "-resolve", "-iec", "-N", "-Numeric"]);
+const IP_OBJECTS = ["addr", "address", "a", "route", "r", "ro", "link", "l", "neigh", "neighbor", "n", "rule", "netns", "maddr", "maddress"];
 function ip(args: string[]): string[] | string {
-  const objs = ["addr", "address", "a", "route", "r", "ro", "link", "l", "neigh", "n", "rule", "netns", "-br", "maddr"];
+  for (const a of args) if (a.startsWith("-") && !IP_FLAGS.has(a)) return `${a} is not allowed here (use -4 / -6 / -br / -s / -d / -j / -o)`;
   const words = args.filter((a) => !a.startsWith("-"));
   const [obj, act] = words;
-  if (!obj || !objs.includes(obj)) return "allowed: ip addr|route|link|neigh|rule show";
-  if (act !== undefined && !["show", "list", "ls", "get", "s"].includes(act)) return `ip ${obj} ${act} is not read-only (use show)`;
+  if (!obj || !IP_OBJECTS.includes(obj)) return "allowed: ip addr|route|link|neigh|rule|netns|maddr show";
+  if (act !== undefined && !["show", "list", "get"].includes(act)) return `ip ${obj} ${act} is not read-only (write show, list or get in full)`;
   return args;
 }
 
+/** ping：次数由这里定（1..5，默认 4）。-c 只许出现一次，写在别的连写里、写第二遍都拒绝（后写的会盖掉前面的） */
 function ping(args: string[]): string[] | string {
-  const bad = deny(["-f"], "not allowed (flood)")(args);
-  if (typeof bad === "string") return bad;
-  const i = args.findIndex((a) => a === "-c");
-  if (i >= 0) {
-    const n = Number(args[i + 1]);
-    if (!Number.isInteger(n) || n < 1 || n > 5) return "ping -c must be 1..5";
-    return args;
+  let count: string | undefined;
+  const rest: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    const m = /^-c(.*)$/.exec(a);
+    if (!m) {
+      rest.push(a);
+      continue;
+    }
+    if (count !== undefined) return "give -c once";
+    count = m[1] !== "" ? (m[1] as string) : (args[++i] ?? "");
+    if (!/^[1-5]$/.test(count)) return "ping -c must be 1..5";
   }
-  return ["-c", "4", ...args];
+  const bad = deny(["-f", "-c"], "not allowed here (flood, or a second count)", "iIlmMpQsStTwWeFN")(rest);
+  if (typeof bad === "string") return bad;
+  return ["-c", count ?? "4", ...rest];
+}
+
+/** top 只跑一轮批处理：-n / -d 由这里定，别的只认筛选和显示用的参数 */
+const TOP_VALUED = new Set(["-p", "-u", "-U", "-o", "-w", "-E", "-e"]);
+function top(args: string[]): string[] | string {
+  const rest: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    if (/^-[bcHiS1]+$/.test(a)) {
+      if (a !== "-b") rest.push(a);
+    } else if (TOP_VALUED.has(a)) {
+      const v = args[++i];
+      if (v === undefined) return `${a} needs a value`;
+      rest.push(a, v);
+    } else return `${a} is not allowed for top here; it always runs one batch iteration (-b -n 1). Allowed: -c -H -i -S -1 and, followed by a value, ${[...TOP_VALUED].join(" ")}`;
+  }
+  return ["-b", "-n", "1", ...rest];
 }
 
 /** openssl 同理用白名单：-writerand 覆盖任意文件、-engine / -provider-path 加载任意库，黑名单漏过 */
@@ -209,7 +281,7 @@ const OPENSSL: Record<string, { plain: Set<string>; valued: Set<string> }> = {
 
 function openssl(args: string[]): string[] | string {
   const sub = args[0];
-  const rule = sub ? OPENSSL[sub] : undefined;
+  const rule = sub && Object.hasOwn(OPENSSL, sub) ? OPENSSL[sub] : undefined;
   if (!sub || !rule) return "allowed: openssl s_client, openssl x509 -noout";
   if (sub === "x509" && !args.includes("-noout")) return "openssl x509 needs -noout";
   for (let i = 1; i < args.length; i++) {
@@ -242,21 +314,22 @@ const RULES: Record<string, Check> = {
   cat: OK, head: OK, wc: OK, stat: OK, du: OK, df: OK, free: OK, uptime: OK, uname: OK, id: OK,
   w: OK, last: OK, readlink: OK, realpath: OK, md5sum: OK, sha256sum: OK, sha1sum: OK, getent: OK,
   ls: OK, grep: OK, egrep: OK, fgrep: OK, zgrep: OK, zcat: OK, dig: OK, nslookup: OK, host: OK,
-  ps: OK, pgrep: OK, lsof: OK, vmstat: OK, iostat: OK, mpstat: OK, netstat: OK,
-  pidstat: deny(["-e"], "not allowed (runs a program)"),
-  ss: deny(["-K", "--kill", "-D", "--diag"], "not allowed (closes sockets or writes a file)"),
+  ps: OK, pgrep: OK, vmstat: OK, iostat: OK, mpstat: OK, netstat: OK,
+  lsof: (a) => (a.some((x) => /^\+[A-Za-z]*r/.test(x)) ? "+r is not allowed (repeats forever)" : denied("lsof")(a)),
+  pidstat: denied("pidstat"),
+  ss: denied("ss"),
   nproc: OK, lscpu: OK, lsblk: OK, whoami: OK, groups: OK,
-  tail: deny(["-f", "-F", "--follow", "--retry"], "not allowed (must end)"),
+  tail: denied("tail"),
   date,
   hostname: (a) => (a.every((x) => /^-[fisdAI]+$/.test(x)) ? a : "hostname with a name sets it; only flags like -f -I are allowed"),
-  file: deny(["-C", "--compile"]),
-  sar: deny(["-o"], "not allowed (writes a file)"),
-  dmesg: deny(["-c", "-C", "-D", "-E", "-n", "--clear", "--read-clear", "--console-*", "-w", "--follow*"]),
-  top: (a) => withFlag(withFlag(a, "-n", "1"), "-b"),
-  find: deny(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint*", "-fls"]),
+  file: denied("file"),
+  sar: denied("sar"),
+  dmesg: denied("dmesg"),
+  top,
+  find: denied("find"),
   journalctl: (a) => {
-    const bad = deny(["--rotate", "--vacuum-*", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "--cursor-file", "-f", "--follow"])(a);
-    return typeof bad === "string" ? bad : withFlag(bad, "--no-pager");
+    const bad = denied("journalctl")(a);
+    return typeof bad === "string" ? bad : bad.includes("--no-pager") ? bad : ["--no-pager", ...bad];
   },
   systemctl,
   docker,
@@ -276,7 +349,8 @@ export function checkQuery(argv: unknown): { argv: string[] } | { error: string 
   if (!argv.every((a) => typeof a === "string" && a.length <= 4096 && !a.includes("\0")))
     return { error: "every argv item must be a string without NUL (max 4096 chars)" };
   const [prog, ...rest] = argv as string[];
-  const rule = prog && /^[a-z0-9_-]+$/.test(prog) ? RULES[prog] : undefined;
+  // 表是普通对象：constructor、__proto__ 这些名字不能顺着原型链摸到别的东西
+  const rule = prog && /^[a-z0-9_-]+$/.test(prog) && Object.hasOwn(RULES, prog) ? RULES[prog] : undefined;
   if (!rule)
     return {
       error: `"${prog}" is not on the read-only list. Allowed: ${QUERY_PROGRAMS.join(" ")}. To run anything else use server_exec on an operate-mode connection (the owner is asked every time).`,
@@ -286,4 +360,22 @@ export function checkQuery(argv: unknown): { argv: string[] } | { error: string 
   const final = [prog as string, ...out];
   if (prog === "systemctl" && !final.includes("--no-pager")) final.splice(1, 0, "--no-pager");
   return { argv: final };
+}
+
+/**
+ * 这些程序会把参数当文件打开来读。读设备、管道、套接字不是「只读」：打开 /dev/watchdog 会启动看门狗（到点重启机器），
+ * 读管道、/proc/kmsg 会把本该别人收的数据消费掉。所以先在服务器上看一眼类型，只放普通文件和目录。
+ */
+const FILE_READERS = new Set(["cat", "head", "tail", "wc", "md5sum", "sha1sum", "sha256sum", "zcat", "grep", "egrep", "fgrep", "zgrep", "file"]);
+
+/** 给 checkQuery 放行后的 argv：要先查文件类型的回一段前置脚本（查不过就 exit 3），不用查的回空串；直接不许的抛理由 */
+export function fileGuard(argv: string[]): { script: string } | { error: string } {
+  const [prog, ...rest] = argv;
+  if (!prog || !FILE_READERS.has(prog)) return { script: "" };
+  const paths = rest.filter((a) => a !== "" && !a.startsWith("-") && a !== "/dev/null");
+  if (paths.some((p) => /(^|\/)proc\/kmsg$/.test(p))) return { error: `${prog}: reading /proc/kmsg takes kernel messages away from the system logger; use dmesg or journalctl -k` };
+  if (!paths.length) return { script: "" };
+  return {
+    script: `for f in ${paths.map(shellQuote).join(" ")}; do if [ -e "$f" ] && [ ! -f "$f" ] && [ ! -d "$f" ]; then echo "refused: $f is a device, pipe or socket; only regular files can be read"; exit 3; fi; done\n`,
+  };
 }

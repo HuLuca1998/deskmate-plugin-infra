@@ -3,7 +3,7 @@
  * server_exec 在可操作的连接上跑任意命令，每次问主人（清单的 alwaysAsk）。
  */
 import { type Env, int, needOperate, OUT, optStr, pick, reqPath, reqStr, sshTarget, type ToolSpec, tool } from "./kit.ts";
-import { checkQuery, QUERY_PROGRAMS } from "./query-rules.ts";
+import { checkQuery, fileGuard, QUERY_PROGRAMS } from "./query-rules.ts";
 import { joinArgv, shellQuote as q, wrapRemote } from "./shell.ts";
 import { explainSsh } from "./ssh.ts";
 import type { Role } from "./store.ts";
@@ -412,7 +412,10 @@ $D stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t
         const c = server(o, a.connection);
         const checked = checkQuery(a.argv);
         if ("error" in checked) throw new InputError(checked.error);
-        const r = await remote(env, c, joinArgv(checked.argv), { maxBytes: OUT.max });
+        // 读文件的程序先在服务器上看一眼类型：设备、管道、套接字不读
+        const guard = fileGuard(checked.argv);
+        if ("error" in guard) throw new InputError(guard.error);
+        const r = await remote(env, c, guard.script + joinArgv(checked.argv), { maxBytes: OUT.max });
         const code = r.code && r.code !== 0 ? `\n[exit ${r.code}]` : "";
         return { conn: c, text: (r.text || "(no output)") + code, truncated: r.truncated, summary: checked.argv.join(" ") };
       },
