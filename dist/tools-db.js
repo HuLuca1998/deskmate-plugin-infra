@@ -189,7 +189,7 @@ export function dbTools(env) {
         tool(env, {
             name: "db_query",
             title: "查询",
-            description: "Run read-only SQL (SELECT, SHOW, DESC, EXPLAIN, WITH ... SELECT; several separated by ;) inside a READ ONLY transaction with a 30s server-side limit. Results are tab-separated; reading stops at the row limit and long cells are cut at 2KB. Prefer aggregates and LIMIT; EXPLAIN first on big tables.",
+            description: "Run read-only SQL (SELECT, SHOW, DESC, EXPLAIN, TABLE, VALUES, HELP, WITH ... SELECT; up to 10 statements separated by ;) inside a READ ONLY transaction with a 30s server-side limit. Results are tab-separated; reading stops at the row limit (max_rows is per result) and long cells are cut at 2KB. Optimizer hint comments (/*+ ... */) are dropped, /*! ... */ comments and functions with side effects (SLEEP, GET_LOCK, LOAD_FILE ...) are refused. Prefer aggregates and LIMIT; EXPLAIN first on big tables.",
             effect: "read",
             inputSchema: {
                 type: "object",
@@ -329,7 +329,7 @@ export function dbTools(env) {
             const c = db(o, a.connection);
             needOperate(c);
             const sql = reqStr(a.sql, "sql", 200000);
-            const stmts = splitSql(sql);
+            const stmts = splitSql(sql, true);
             if (!stmts.length) throw new InputError("no SQL statement found");
             if (stmts.length > 100) throw new InputError("at most 100 statements per call");
             const text = await withMysql(env, c, "op", int(a.timeout, 30, 1, 50), async (s)=>{

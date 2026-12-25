@@ -21,7 +21,12 @@ const skipBlock = (s, i)=>{
     const j = s.indexOf("*/", i + 2);
     return j < 0 ? s.length : j + 2;
 };
-const dashComment = (s, i)=>s.startsWith("--", i) && (i + 2 >= s.length || s.codePointAt(i + 2) <= 0x20);
+const dashComment = (s, i)=>{
+    if (!s.startsWith("--", i)) return false;
+    if (i + 2 >= s.length) return true;
+    const c = s.charCodeAt(i + 2);
+    return c <= 0x20 || c === 0x7f;
+};
 export function hasExecutableComment(s) {
     for(let i = 0; i < s.length;){
         const c = s[i];
@@ -43,7 +48,7 @@ function parseDelimiter(s) {
         skip: m[0].length
     } : undefined;
 }
-export function splitSql(script) {
+export function splitSql(script, keepHints = false) {
     const out = [];
     let buf = "";
     let delim = ";";
@@ -71,7 +76,8 @@ export function splitSql(script) {
         else if (c === "#") i = skipLine(script, i);
         else if (c === "/" && script.startsWith("/*", i)) {
             const j = skipBlock(script, i);
-            buf += script.startsWith("/*!", i) ? script.slice(i, j) : " ";
+            const keep = script.startsWith("/*!", i) || /^\/\*M!/i.test(script.slice(i, i + 4)) || keepHints && script.startsWith("/*+", i);
+            buf += keep ? script.slice(i, j) : " ";
             i = j;
         } else if (script.startsWith(delim, i)) {
             flush();
@@ -84,7 +90,7 @@ export function splitSql(script) {
     flush();
     return out;
 }
-export function stripLiterals(s) {
+export function stripLiterals(s, idents = "keep") {
     let b = "";
     for(let i = 0; i < s.length;){
         const c = s[i];
@@ -93,7 +99,7 @@ export function stripLiterals(s) {
             i = scanQuoted(s, i);
         } else if (c === "`") {
             const j = scanQuoted(s, i);
-            b += s.slice(i + 1, Math.max(j - 1, i + 1)).replaceAll("``", "`");
+            b += idents === "mask" ? " ` " : ` ${s.slice(i + 1, Math.max(j - 1, i + 1)).replaceAll("``", "`")} `;
             i = j;
         } else if (c === "-" && dashComment(s, i)) i = skipLine(s, i);
         else if (c === "#") i = skipLine(s, i);
@@ -114,16 +120,18 @@ export function firstWord(stmt) {
         if (end < 0) return "";
         s = s.slice(end + 2).replace(/^[\s(]+/, "");
     }
-    return (/^[^\s(;]+/.exec(s)?.[0] ?? "").toLowerCase();
+    return (/^[A-Za-z_]+/.exec(s)?.[0] ?? "").toLowerCase();
 }
-const isIdent = (c)=>c !== undefined && /[A-Za-z0-9_$]/.test(c);
-function hasWord(bare, word) {
-    for(let i = 0;;){
-        const j = bare.indexOf(word, i);
-        if (j < 0) return false;
-        if (!isIdent(bare[j - 1]) && !isIdent(bare[j + word.length])) return true;
-        i = j + word.length;
+function wordsOf(bare) {
+    const out = [];
+    for (const m of bare.matchAll(/[a-z0-9_$\u0080-\uffff]+/g)){
+        const w = /^[0-9]/.test(m[0]) ? m[0].replace(/^[0-9]+(?:e[0-9]+)?/, "") : m[0];
+        if (w) out.push({
+            w,
+            call: bare[(m.index ?? 0) + m[0].length] === "("
+        });
     }
+    return out;
 }
 const READ_HEADS = new Set([
     "select",
@@ -147,18 +155,45 @@ const WRITE_WORDS = [
     "truncate",
     "grant"
 ];
+const ALSO_FUNCTIONS = new Set([
+    "insert",
+    "replace"
+]);
+const SIDE_EFFECT_CALL = /(?<![a-z0-9_$])(get_lock|release_lock|release_all_locks|sleep|benchmark|load_file|master_pos_wait|source_pos_wait|wait_for_executed_gtid_set|wait_until_sql_thread_after_gtids|sys_exec|sys_eval|nextval|setval)\s*\(/;
+const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 export function readOnlyProblem(stmt) {
+    if (CONTROL.test(stmt)) return "control characters are not allowed in read-only queries (write the SQL with plain spaces, tabs and newlines)";
     if (hasExecutableComment(stmt)) return "executable comments (/*! ... */) are not allowed in read-only queries: the server runs what is inside them";
     const head = firstWord(stmt);
-    const bare = stripLiterals(stmt).toLowerCase();
+    const bare = stripLiterals(stmt, "mask").toLowerCase();
+    const words = wordsOf(bare);
+    const has = (k)=>words.some((x)=>x.w === k);
+    const writeWord = ()=>WRITE_WORDS.find((k)=>words.some((x)=>x.w === k && !(x.call && ALSO_FUNCTIONS.has(k))));
     if (head === "with") {
-        const w = WRITE_WORDS.find((k)=>hasWord(bare, k));
+        const w = writeWord();
         if (w) return `WITH ... ${w.toUpperCase()} changes data`;
     } else if (!READ_HEADS.has(head)) {
         return `${head ? head.toUpperCase() : "this statement"} is not a read-only statement (allowed: SELECT, SHOW, DESC, EXPLAIN, VALUES, TABLE, WITH ... SELECT)`;
     }
-    if (hasWord(bare, "into")) return "SELECT ... INTO is not allowed in read-only queries";
-    if (/\bfor\s+(update|share)\b/.test(bare) || /\block\s+in\s+share\s+mode\b/.test(bare)) return "locking reads (FOR UPDATE / FOR SHARE) are not allowed in read-only queries";
+    if ((head === "explain" || head === "desc" || head === "describe") && has("analyze")) {
+        const w = writeWord();
+        if (w) return `EXPLAIN ANALYZE really runs the statement, and ${w.toUpperCase()} changes data (plain EXPLAIN is fine)`;
+    }
+    if (bare.includes(";")) return "one statement per query here (a ; is left inside this one)";
+    if (has("into")) return "SELECT ... INTO is not allowed in read-only queries";
+    for(let i = 0; i + 1 < words.length; i++){
+        const [a, b] = [
+            words[i]?.w,
+            words[i + 1]?.w
+        ];
+        const shareMode = a === "lock" && b === "in" && words[i + 2]?.w === "share";
+        if (a === "for" && (b === "update" || b === "share") || shareMode) return "locking reads (FOR UPDATE / FOR SHARE) are not allowed in read-only queries";
+    }
+    const kept = stripLiterals(stmt, "keep").toLowerCase();
+    const fn = SIDE_EFFECT_CALL.exec(kept)?.[1];
+    if (fn) return `${fn.toUpperCase()}() is not allowed in read-only queries (it takes locks, stalls the connection, reads server files or moves a sequence)`;
+    if (/(?<![a-z0-9_$])last_insert_id\s*\(\s*[^)\s]/.test(kept)) return "LAST_INSERT_ID(expr) sets session state; not allowed in read-only queries";
+    if (/(?<![a-z0-9_$])next\s+value\s+for(?![a-z0-9_$])/.test(kept)) return "NEXT VALUE FOR moves a sequence; not allowed in read-only queries";
     return undefined;
 }
 export function qualifiedDatabases(stmt) {
