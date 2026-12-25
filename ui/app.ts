@@ -5,8 +5,8 @@
  */
 // @ts-expect-error 由 Deskmate 插件宿主在运行时提供
 import { connect } from "/__deskmate/sdk.js";
-import { ICONS } from "./icons.ts";
-import { type ConnView, connOf, debounce, draftOf, fieldsFor, isDirty, type Kind, latest, type LogEntry, type LogLine, type ProbeResult, slugName, switchKind, todayKey, toastPolicy } from "./logic.ts";
+import { type ConnView, connOf, debounce, draftOf, fieldsFor, isDirty, type Kind, latest, type LogEntry, type LogLine, type ProbeResult, slugName, switchKind, todayKey } from "./logic.ts";
+import { showToast, type ToastLevel } from "./toast.ts";
 import { type Editor, renderApp, renderConfirm, renderEditor, type State } from "./view.ts";
 
 interface HostTheme {
@@ -49,33 +49,7 @@ function applyTheme(t: HostTheme | undefined) {
   for (const [k, v] of Object.entries(t.vars)) if (k.startsWith("--")) document.documentElement.style.setProperty(k, v);
 }
 
-function toast(text: string, level: "ok" | "warn" | "danger" | "info" = "info") {
-  const policy = toastPolicy(level);
-  const el = document.createElement("div");
-  el.className = `toast ${level}`;
-  el.setAttribute("role", policy.role);
-  const words = document.createElement("span");
-  words.textContent = text;
-  el.appendChild(words);
-  const leave = () => {
-    el.style.transition = "opacity 140ms ease-in, transform 140ms ease-in";
-    el.style.opacity = "0";
-    el.style.transform = "translateY(6px)";
-    setTimeout(() => el.remove(), 160);
-  };
-  if (policy.sticky) {
-    // 出错的话留着，主人看完自己关：句子长（「x、y 经过这台服务器，先改掉它们」），过后也没有别处可查
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "icon-btn xs toast-close";
-    close.title = "关闭";
-    close.setAttribute("aria-label", "关闭这条提示");
-    close.innerHTML = ICONS.close;
-    close.addEventListener("click", leave);
-    el.appendChild(close);
-  } else setTimeout(leave, 3200);
-  toasts.appendChild(el);
-}
+const toast = (text: string, level: ToastLevel = "info") => showToast(toasts, text, level);
 
 /** 下一次重画后要滚到看得见的元素 */
 let reveal: string | undefined;

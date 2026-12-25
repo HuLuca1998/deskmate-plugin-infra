@@ -1,6 +1,6 @@
 import { connect } from "/__deskmate/sdk.js";
-import { ICONS } from "./icons.js";
-import { connOf, debounce, draftOf, fieldsFor, isDirty, latest, slugName, switchKind, todayKey, toastPolicy } from "./logic.js";
+import { connOf, debounce, draftOf, fieldsFor, isDirty, latest, slugName, switchKind, todayKey } from "./logic.js";
+import { showToast } from "./toast.js";
 import { renderApp, renderConfirm, renderEditor } from "./view.js";
 const app = document.getElementById("app");
 const modal = document.getElementById("modal-root");
@@ -34,32 +34,7 @@ function applyTheme(t) {
     document.documentElement.dataset.scheme = t.scheme;
     for (const [k, v] of Object.entries(t.vars))if (k.startsWith("--")) document.documentElement.style.setProperty(k, v);
 }
-function toast(text, level = "info") {
-    const policy = toastPolicy(level);
-    const el = document.createElement("div");
-    el.className = `toast ${level}`;
-    el.setAttribute("role", policy.role);
-    const words = document.createElement("span");
-    words.textContent = text;
-    el.appendChild(words);
-    const leave = ()=>{
-        el.style.transition = "opacity 140ms ease-in, transform 140ms ease-in";
-        el.style.opacity = "0";
-        el.style.transform = "translateY(6px)";
-        setTimeout(()=>el.remove(), 160);
-    };
-    if (policy.sticky) {
-        const close = document.createElement("button");
-        close.type = "button";
-        close.className = "icon-btn xs toast-close";
-        close.title = "关闭";
-        close.setAttribute("aria-label", "关闭这条提示");
-        close.innerHTML = ICONS.close;
-        close.addEventListener("click", leave);
-        el.appendChild(close);
-    } else setTimeout(leave, 3200);
-    toasts.appendChild(el);
-}
+const toast = (text, level = "info")=>showToast(toasts, text, level);
 let reveal;
 const narrow = window.matchMedia("(max-width: 819.98px)");
 function render() {
