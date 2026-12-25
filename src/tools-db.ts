@@ -4,7 +4,7 @@
  * 真边界是读账号的授权。db_execute 用操作账号，每次问主人。
  */
 import { clip, type Env, int, needOperate, OUT, openMysql, optStr, pick, reqStr, table, type ToolSpec, tool } from "./kit.ts";
-import type { Limits, MysqlSession, ResultSet } from "./mysql.ts";
+import { type Limits, MysqlError, type MysqlSession, type ResultSet } from "./mysql.ts";
 import { crossDatabaseProblem } from "./sql-scope.ts";
 import { quoteIdent, quoteString, readOnlyProblem, splitSql } from "./sql.ts";
 import type { Role } from "./store.ts";
@@ -16,45 +16,66 @@ const CONN = {
 };
 const MAX_STATEMENTS = 10;
 
-/** 开一条连接干活；到点另开一条 KILL QUERY，再把这条断掉 */
-export async function withMysql<T>(
-  env: Env,
-  c: MysqlConn,
-  role: Role,
-  seconds: number,
-  fn: (s: MysqlSession) => Promise<T>,
-): Promise<T> {
+/**
+ * 开一条连接干活；到点另开一条 KILL QUERY，再把这条断掉。
+ * done：到点时已经做完的部分（db_execute 前几条已经落盘的语句）——超时的报错里要带上，不然主人和 AI 都不知道哪些已经生效。
+ */
+export async function withMysql<T>(env: Env, c: MysqlConn, role: Role, seconds: number, fn: (s: MysqlSession) => Promise<T>, done?: () => string): Promise<T> {
   const s = await openMysql(env, c, role);
-  let timedOut = false;
+  let killed: Promise<boolean> | undefined;
   const timer = setTimeout(() => {
-    timedOut = true;
-    void killQuery(env, c, role, s.connectionId).finally(() => s.destroy());
+    killed = killQuery(env, c, role, s.connectionId);
+    void killed.finally(() => s.destroy());
   }, seconds * 1000);
-  const tooSlow = () => new Error(`timed out after ${seconds}s; the query was killed on the server. Add WHERE / LIMIT or use indexed columns.`);
+  let result: T | undefined;
+  let failure: { error: unknown } | undefined;
   try {
-    const result = await fn(s);
-    // 到点后被 KILL QUERY 打断的语句有时照常回一个结果（SLEEP 回 1）：那也是超时，不能当成查到了
-    if (timedOut) throw tooSlow();
-    return result;
-  } catch (e) {
-    if (timedOut) throw tooSlow();
-    throw e;
+    result = await fn(s);
+  } catch (error) {
+    failure = { error };
   } finally {
     clearTimeout(timer);
+  }
+  try {
+    // 到点后被 KILL QUERY 打断的语句有时照常回一个结果（SLEEP 回 1）：那也是超时，不能当成查到了
+    if (killed) {
+      const stopped = await killed;
+      const before = done?.() ?? "";
+      throw new Error(
+        `timed out after ${seconds}s; ${
+          stopped
+            ? "the running statement was killed on the server"
+            : `the plugin could NOT confirm the running statement was stopped, it may still be running (connection id ${s.connectionId}: look at SHOW PROCESSLIST, stop it with KILL ${s.connectionId})`
+        }. Add WHERE / LIMIT or use indexed columns.${before ? `\n\nBefore the timeout:\n${before}` : ""}`,
+      );
+    }
+    if (failure) throw failure.error;
+    return result as T;
+  } finally {
     await s.close();
   }
 }
 
-/** 杀我们自己那条连接上正在跑的语句：同一个账号杀自己的线程不用 PROCESS 权限 */
-async function killQuery(env: Env, c: MysqlConn, role: Role, id: number) {
+/** 杀我们自己那条连接上正在跑的语句：同一个账号杀自己的线程不用 PROCESS 权限。回杀没杀成（连不上、被拒、5 秒没回都算没成） */
+async function killQuery(env: Env, c: MysqlConn, role: Role, id: number): Promise<boolean> {
   try {
     const k = await openMysql(env, c, role);
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
     try {
-      await k.query(`KILL QUERY ${Math.floor(id)}`, { maxRows: 1, maxCell: 100, maxBytes: 1000 });
+      await Promise.race([
+        k.query(`KILL QUERY ${Math.floor(id)}`, { maxRows: 1, maxCell: 100, maxBytes: 1000 }),
+        new Promise<never>((_ok, fail) => {
+          giveUp = setTimeout(() => fail(new Error("no reply to KILL QUERY")), 5000);
+        }),
+      ]);
+      return true;
     } finally {
-      await k.close();
+      clearTimeout(giveUp);
+      k.destroy();
     }
-  } catch {}
+  } catch {
+    return false;
+  }
 }
 
 /** 结果集画成表格；读满了说清楚 */
@@ -79,18 +100,66 @@ export function formatSets(sets: ResultSet[]): string {
 
 const limitsOf = (rows: number, maxBytes: number): Limits => ({ maxRows: rows, maxCell: 2048, maxBytes });
 
-/** 只读会话：限时 + 只读事务；版本不认的设置跳过 */
-async function readOnlySession(s: MysqlSession, seconds: number) {
+/** 这两项改变引号和反斜杠的意思：开着的话，只读判定看到的语句和服务器执行的不是同一句 */
+const UNSAFE_MODES = ["NO_BACKSLASH_ESCAPES", "ANSI_QUOTES"];
+/** 这些组合模式自带 ANSI_QUOTES：留在列表里的话，设回去又会展开出来 */
+const COMBO_MODES = ["ANSI", "DB2", "MAXDB", "MSSQL", "ORACLE", "POSTGRESQL"];
+
+/** 会话的 sql_mode 要不要改：不用改回 undefined，要改回去掉那几项之后的值 */
+export function safeSqlMode(mode: string): string | undefined {
+  const parts = mode
+    .split(",")
+    .map((m) => m.trim().toUpperCase())
+    .filter(Boolean);
+  if (!parts.some((m) => UNSAFE_MODES.includes(m))) return undefined;
+  return parts.filter((m) => !UNSAFE_MODES.includes(m) && !COMBO_MODES.includes(m)).join(",");
+}
+
+/**
+ * 只读判定是按「反斜杠转义、双引号是字符串」写的。服务器的 sql_mode 带 NO_BACKSLASH_ESCAPES / ANSI_QUOTES 时
+ *（从 Oracle / PostgreSQL 迁来的库常开 ANSI）这两条不成立：'a\' 在它那儿已经是一个完整的字符串，后面的 INTO OUTFILE 是真语句；
+ * "别的库"."表" 是标识符不是字符串。只在我们这一个会话里把这两项关掉，再读回来确认；关不掉就不跑。
+ */
+async function settleSqlMode(s: MysqlSession, strict: boolean): Promise<void> {
+  const read = async () => String((await s.query("SELECT @@SESSION.sql_mode", limitsOf(1, 16 * 1024)))[0]?.rows[0]?.[0] ?? "");
+  try {
+    const next = safeSqlMode(await read());
+    if (next === undefined) return;
+    try {
+      await s.query(`SET SESSION sql_mode = ${quoteString(next)}`, limitsOf(1, 1000));
+    } catch (e) {
+      if (!(e instanceof MysqlError)) throw e;
+    }
+    const left = (await read()).split(",").filter((m) => UNSAFE_MODES.includes(m.trim().toUpperCase()));
+    if (left.length === 0) return;
+    throw new InputError(
+      `this server runs with sql_mode ${left.join(", ")}, which changes what quotes and backslashes mean, and the plugin could not switch it off for its own session. The read-only check cannot be trusted in that mode, so nothing was run.`,
+    );
+  } catch (e) {
+    // 我们自己拼的固定查询（表清单、现场）不靠这条判定：读不到、改不了 sql_mode 照常往下
+    if (strict || !(e instanceof MysqlError || e instanceof InputError)) throw e;
+  }
+}
+
+/** 只读会话：限时 + 只读事务。回要告诉 AI 的话（比如服务器不认限时的设置）。strictMode：跑 AI 写的 SQL 之前，sql_mode 必须确认过 */
+async function readOnlySession(s: MysqlSession, seconds: number, strictMode = false): Promise<string[]> {
+  const notes: string[] = [];
   const maria = /mariadb/i.test(s.serverVersion);
   const set = maria ? `SET SESSION max_statement_time = ${seconds}` : `SET SESSION MAX_EXECUTION_TIME = ${seconds * 1000}`;
   try {
     await s.query(set, limitsOf(1, 1000));
-  } catch {}
+  } catch (e) {
+    if (!(e instanceof MysqlError)) throw e;
+    // 5.6、有的代理不认：服务器那头没有限时，只剩插件自己到点去杀
+    notes.push(`(note: this server did not accept a per-statement time limit, so only the plugin's own ${seconds}s cut-off applies)`);
+  }
+  await settleSqlMode(s, strictMode);
   await s.query("START TRANSACTION READ ONLY", limitsOf(1, 1000));
+  return notes;
 }
 
 function boundDb(c: MysqlConn, asked: unknown): string | undefined {
-  const want = optStr(asked, 64);
+  const want = optStr(asked, 64, "database");
   if (c.database && want && want !== c.database)
     throw new InputError(`Connection "${c.name}" is bound to database "${c.database}"; other databases are not available here.`);
   return c.database ?? want;
@@ -98,17 +167,23 @@ function boundDb(c: MysqlConn, asked: unknown): string | undefined {
 
 export function dbTools(env: Env): ToolSpec[] {
   const db = (o: Parameters<typeof pick>[1], name: unknown) => pick(env, o, name, ["mysql"]);
-  const read = async (c: MysqlConn, sqls: string[], rows: number, maxBytes = OUT.default) =>
+  /** strict：sqls 是 AI 写的（db_query），跑之前要确认 sql_mode */
+  const read = async (c: MysqlConn, sqls: string[], rows: number, maxBytes = OUT.default, strict = false) =>
     withMysql(env, c, "read", 30, async (s) => {
-      await readOnlySession(s, 30);
-      const out: ResultSet[] = [];
-      for (const sql of sqls) {
-        const sets = await s.query(sql, limitsOf(rows, maxBytes));
-        out.push(...sets);
-        // 读满就断了这条连接：后面的语句不跑
-        if (sets.some((x) => x.truncated)) break;
+      const notes = await readOnlySession(s, 30, strict);
+      const sets: ResultSet[] = [];
+      let skipped = 0;
+      for (const [i, sql] of sqls.entries()) {
+        const got = await s.query(sql, limitsOf(rows, maxBytes));
+        sets.push(...got);
+        // 读满就断了这条连接：后面的语句不跑，要说出来
+        if (got.some((x) => x.truncated)) {
+          skipped = sqls.length - i - 1;
+          break;
+        }
       }
-      return out;
+      if (skipped) notes.push(`(${skipped} more statement(s) were not run: the result above hit the row limit and the connection was dropped)`);
+      return { sets, notes };
     });
 
   return [
@@ -133,12 +208,12 @@ export function dbTools(env: Env): ToolSpec[] {
         const c = db(o, a.connection);
         const name = boundDb(c, a.database);
         if (!name) {
-          const sets = await read(c, ["SHOW DATABASES"], 1000);
+          const { sets } = await read(c, ["SHOW DATABASES"], 1000);
           return { conn: c, text: formatSets(sets), summary: "databases" };
         }
-        const like = optStr(a.like, 100);
+        const like = optStr(a.like, 100, "like");
         const sql = `SELECT TABLE_NAME AS name, ENGINE AS engine, TABLE_ROWS AS rows_est, ROUND(DATA_LENGTH/1048576,1) AS data_mb, ROUND(INDEX_LENGTH/1048576,1) AS index_mb, TABLE_TYPE AS type, TABLE_COMMENT AS comment FROM information_schema.TABLES WHERE TABLE_SCHEMA = ${quoteString(name)}${like ? ` AND TABLE_NAME LIKE ${quoteString(like)}` : ""} ORDER BY TABLE_NAME`;
-        const sets = await read(c, [sql], 2000);
+        const { sets } = await read(c, [sql], 2000);
         const r = clip(formatSets(sets), OUT.default, "use like to narrow");
         return { conn: c, ...r, summary: like ? `${name} ${like}` : name };
       },
@@ -210,8 +285,8 @@ export function dbTools(env: Env): ToolSpec[] {
           const why = readOnlyProblem(st) ?? crossDatabaseProblem(st, c.database);
           if (why) throw new InputError(`${why}. To change data use db_execute on an operate-mode connection (the owner is asked every time).`);
         }
-        const sets = await read(c, stmts, int(a.max_rows, 500, 1, 1000), OUT.max);
-        const r = clip(formatSets(sets), OUT.max, "select fewer columns or rows");
+        const { sets, notes } = await read(c, stmts, int(a.max_rows, 500, 1, 1000), OUT.max, true);
+        const r = clip([formatSets(sets), ...notes].join("\n\n"), OUT.max, "select fewer columns or rows");
         return { conn: c, text: r.text, truncated: r.truncated || sets.some((x) => x.truncated), summary: sql };
       },
     ),
@@ -274,7 +349,7 @@ export function dbTools(env: Env): ToolSpec[] {
         name: "db_execute",
         title: "执行 SQL",
         description:
-          "OPERATE: run any SQL on an operate-mode database with its operate account; statements separated by ; run one by one and stop at the first error. The owner approves every call and sees the full SQL. What it may change is decided by that account's grants. Default timeout 30s, max 50s.",
+          "OPERATE: run any SQL on an operate-mode database with its operate account; statements separated by ; run one by one and stop at the first error. NOT one transaction: each statement commits on its own, so write START TRANSACTION / COMMIT yourself when a batch must be all-or-nothing. On a timeout the error lists what already ran (and took effect). The owner approves every call and sees the full SQL. What it may change is decided by that account's grants. Default timeout 30s, max 50s.",
         effect: "outward",
         inputSchema: {
           type: "object",
@@ -294,9 +369,14 @@ export function dbTools(env: Env): ToolSpec[] {
         const stmts = splitSql(sql, true);
         if (!stmts.length) throw new InputError("no SQL statement found");
         if (stmts.length > 100) throw new InputError("at most 100 statements per call");
+        // 攒在外面：超时的时候，已经跑完（已经生效）的那几条要跟着报错一起回去
+        const out: string[] = [];
+        let running = 0;
+        const before = () =>
+          [...out, `(statement ${running + 1} of ${stmts.length} was running when the time ran out; ${stmts.length - running - 1} after it were not run. Everything reported above has already taken effect: do not re-run it blindly.)`].join("\n\n");
         const text = await withMysql(env, c, "op", int(a.timeout, 30, 1, 50), async (s) => {
-          const out: string[] = [];
           for (let i = 0; i < stmts.length; i++) {
+            running = i;
             const head = stmts.length > 1 ? `-- [${i + 1}/${stmts.length}] ${(stmts[i] as string).slice(0, 120).replace(/\s+/g, " ")}\n` : "";
             try {
               const sets = await s.query(stmts[i] as string, limitsOf(200, 16 * 1024));
@@ -312,7 +392,7 @@ export function dbTools(env: Env): ToolSpec[] {
             }
           }
           return out.join("\n\n");
-        });
+        }, before);
         return { conn: c, ...clip(text, OUT.max), summary: sql };
       },
     ),

@@ -853,7 +853,7 @@
     {
       "name": "db_execute",
       "title": "执行 SQL",
-      "description": "OPERATE: run any SQL on an operate-mode database with its operate account; statements separated by ; run one by one and stop at the first error. The owner approves every call and sees the full SQL. What it may change is decided by that account's grants. Default timeout 30s, max 50s.",
+      "description": "OPERATE: run any SQL on an operate-mode database with its operate account; statements separated by ; run one by one and stop at the first error. NOT one transaction: each statement commits on its own, so write START TRANSACTION / COMMIT yourself when a batch must be all-or-nothing. On a timeout the error lists what already ran (and took effect). The owner approves every call and sees the full SQL. What it may change is decided by that account's grants. Default timeout 30s, max 50s.",
       "effect": "outward",
       "inputSchema": {
         "type": "object",

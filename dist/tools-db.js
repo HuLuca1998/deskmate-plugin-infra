@@ -1,4 +1,5 @@
 import { clip, int, needOperate, OUT, openMysql, optStr, pick, reqStr, table, tool } from "./kit.js";
+import { MysqlError } from "./mysql.js";
 import { crossDatabaseProblem } from "./sql-scope.js";
 import { quoteIdent, quoteString, readOnlyProblem, splitSql } from "./sql.js";
 import { InputError } from "./types.js";
@@ -7,39 +8,59 @@ const CONN = {
     description: "Database connection name (see infra_list). Optional if the project has only one database."
 };
 const MAX_STATEMENTS = 10;
-export async function withMysql(env, c, role, seconds, fn) {
+export async function withMysql(env, c, role, seconds, fn, done) {
     const s = await openMysql(env, c, role);
-    let timedOut = false;
+    let killed;
     const timer = setTimeout(()=>{
-        timedOut = true;
-        void killQuery(env, c, role, s.connectionId).finally(()=>s.destroy());
+        killed = killQuery(env, c, role, s.connectionId);
+        void killed.finally(()=>s.destroy());
     }, seconds * 1000);
-    const tooSlow = ()=>new Error(`timed out after ${seconds}s; the query was killed on the server. Add WHERE / LIMIT or use indexed columns.`);
+    let result;
+    let failure;
     try {
-        const result = await fn(s);
-        if (timedOut) throw tooSlow();
-        return result;
-    } catch (e) {
-        if (timedOut) throw tooSlow();
-        throw e;
+        result = await fn(s);
+    } catch (error) {
+        failure = {
+            error
+        };
     } finally{
         clearTimeout(timer);
+    }
+    try {
+        if (killed) {
+            const stopped = await killed;
+            const before = done?.() ?? "";
+            throw new Error(`timed out after ${seconds}s; ${stopped ? "the running statement was killed on the server" : `the plugin could NOT confirm the running statement was stopped, it may still be running (connection id ${s.connectionId}: look at SHOW PROCESSLIST, stop it with KILL ${s.connectionId})`}. Add WHERE / LIMIT or use indexed columns.${before ? `\n\nBefore the timeout:\n${before}` : ""}`);
+        }
+        if (failure) throw failure.error;
+        return result;
+    } finally{
         await s.close();
     }
 }
 async function killQuery(env, c, role, id) {
     try {
         const k = await openMysql(env, c, role);
+        let giveUp;
         try {
-            await k.query(`KILL QUERY ${Math.floor(id)}`, {
-                maxRows: 1,
-                maxCell: 100,
-                maxBytes: 1000
-            });
+            await Promise.race([
+                k.query(`KILL QUERY ${Math.floor(id)}`, {
+                    maxRows: 1,
+                    maxCell: 100,
+                    maxBytes: 1000
+                }),
+                new Promise((_ok, fail)=>{
+                    giveUp = setTimeout(()=>fail(new Error("no reply to KILL QUERY")), 5000);
+                })
+            ]);
+            return true;
         } finally{
-            await k.close();
+            clearTimeout(giveUp);
+            k.destroy();
         }
-    } catch  {}
+    } catch  {
+        return false;
+    }
 }
 export function formatSets(sets) {
     return sets.map((r)=>{
@@ -60,16 +81,56 @@ const limitsOf = (rows, maxBytes)=>({
         maxCell: 2048,
         maxBytes
     });
-async function readOnlySession(s, seconds) {
+const UNSAFE_MODES = [
+    "NO_BACKSLASH_ESCAPES",
+    "ANSI_QUOTES"
+];
+const COMBO_MODES = [
+    "ANSI",
+    "DB2",
+    "MAXDB",
+    "MSSQL",
+    "ORACLE",
+    "POSTGRESQL"
+];
+export function safeSqlMode(mode) {
+    const parts = mode.split(",").map((m)=>m.trim().toUpperCase()).filter(Boolean);
+    if (!parts.some((m)=>UNSAFE_MODES.includes(m))) return undefined;
+    return parts.filter((m)=>!UNSAFE_MODES.includes(m) && !COMBO_MODES.includes(m)).join(",");
+}
+async function settleSqlMode(s, strict) {
+    const read = async ()=>String((await s.query("SELECT @@SESSION.sql_mode", limitsOf(1, 16 * 1024)))[0]?.rows[0]?.[0] ?? "");
+    try {
+        const next = safeSqlMode(await read());
+        if (next === undefined) return;
+        try {
+            await s.query(`SET SESSION sql_mode = ${quoteString(next)}`, limitsOf(1, 1000));
+        } catch (e) {
+            if (!(e instanceof MysqlError)) throw e;
+        }
+        const left = (await read()).split(",").filter((m)=>UNSAFE_MODES.includes(m.trim().toUpperCase()));
+        if (left.length === 0) return;
+        throw new InputError(`this server runs with sql_mode ${left.join(", ")}, which changes what quotes and backslashes mean, and the plugin could not switch it off for its own session. The read-only check cannot be trusted in that mode, so nothing was run.`);
+    } catch (e) {
+        if (strict || !(e instanceof MysqlError || e instanceof InputError)) throw e;
+    }
+}
+async function readOnlySession(s, seconds, strictMode = false) {
+    const notes = [];
     const maria = /mariadb/i.test(s.serverVersion);
     const set = maria ? `SET SESSION max_statement_time = ${seconds}` : `SET SESSION MAX_EXECUTION_TIME = ${seconds * 1000}`;
     try {
         await s.query(set, limitsOf(1, 1000));
-    } catch  {}
+    } catch (e) {
+        if (!(e instanceof MysqlError)) throw e;
+        notes.push(`(note: this server did not accept a per-statement time limit, so only the plugin's own ${seconds}s cut-off applies)`);
+    }
+    await settleSqlMode(s, strictMode);
     await s.query("START TRANSACTION READ ONLY", limitsOf(1, 1000));
+    return notes;
 }
 function boundDb(c, asked) {
-    const want = optStr(asked, 64);
+    const want = optStr(asked, 64, "database");
     if (c.database && want && want !== c.database) throw new InputError(`Connection "${c.name}" is bound to database "${c.database}"; other databases are not available here.`);
     return c.database ?? want;
 }
@@ -77,15 +138,23 @@ export function dbTools(env) {
     const db = (o, name)=>pick(env, o, name, [
             "mysql"
         ]);
-    const read = async (c, sqls, rows, maxBytes = OUT.default)=>withMysql(env, c, "read", 30, async (s)=>{
-            await readOnlySession(s, 30);
-            const out = [];
-            for (const sql of sqls){
-                const sets = await s.query(sql, limitsOf(rows, maxBytes));
-                out.push(...sets);
-                if (sets.some((x)=>x.truncated)) break;
+    const read = async (c, sqls, rows, maxBytes = OUT.default, strict = false)=>withMysql(env, c, "read", 30, async (s)=>{
+            const notes = await readOnlySession(s, 30, strict);
+            const sets = [];
+            let skipped = 0;
+            for (const [i, sql] of sqls.entries()){
+                const got = await s.query(sql, limitsOf(rows, maxBytes));
+                sets.push(...got);
+                if (got.some((x)=>x.truncated)) {
+                    skipped = sqls.length - i - 1;
+                    break;
+                }
             }
-            return out;
+            if (skipped) notes.push(`(${skipped} more statement(s) were not run: the result above hit the row limit and the connection was dropped)`);
+            return {
+                sets,
+                notes
+            };
         });
     return [
         tool(env, {
@@ -111,7 +180,7 @@ export function dbTools(env) {
             const c = db(o, a.connection);
             const name = boundDb(c, a.database);
             if (!name) {
-                const sets = await read(c, [
+                const { sets } = await read(c, [
                     "SHOW DATABASES"
                 ], 1000);
                 return {
@@ -120,9 +189,9 @@ export function dbTools(env) {
                     summary: "databases"
                 };
             }
-            const like = optStr(a.like, 100);
+            const like = optStr(a.like, 100, "like");
             const sql = `SELECT TABLE_NAME AS name, ENGINE AS engine, TABLE_ROWS AS rows_est, ROUND(DATA_LENGTH/1048576,1) AS data_mb, ROUND(INDEX_LENGTH/1048576,1) AS index_mb, TABLE_TYPE AS type, TABLE_COMMENT AS comment FROM information_schema.TABLES WHERE TABLE_SCHEMA = ${quoteString(name)}${like ? ` AND TABLE_NAME LIKE ${quoteString(like)}` : ""} ORDER BY TABLE_NAME`;
-            const sets = await read(c, [
+            const { sets } = await read(c, [
                 sql
             ], 2000);
             const r = clip(formatSets(sets), OUT.default, "use like to narrow");
@@ -220,8 +289,11 @@ export function dbTools(env) {
                 const why = readOnlyProblem(st) ?? crossDatabaseProblem(st, c.database);
                 if (why) throw new InputError(`${why}. To change data use db_execute on an operate-mode connection (the owner is asked every time).`);
             }
-            const sets = await read(c, stmts, int(a.max_rows, 500, 1, 1000), OUT.max);
-            const r = clip(formatSets(sets), OUT.max, "select fewer columns or rows");
+            const { sets, notes } = await read(c, stmts, int(a.max_rows, 500, 1, 1000), OUT.max, true);
+            const r = clip([
+                formatSets(sets),
+                ...notes
+            ].join("\n\n"), OUT.max, "select fewer columns or rows");
             return {
                 conn: c,
                 text: r.text,
@@ -306,7 +378,7 @@ export function dbTools(env) {
         tool(env, {
             name: "db_execute",
             title: "执行 SQL",
-            description: "OPERATE: run any SQL on an operate-mode database with its operate account; statements separated by ; run one by one and stop at the first error. The owner approves every call and sees the full SQL. What it may change is decided by that account's grants. Default timeout 30s, max 50s.",
+            description: "OPERATE: run any SQL on an operate-mode database with its operate account; statements separated by ; run one by one and stop at the first error. NOT one transaction: each statement commits on its own, so write START TRANSACTION / COMMIT yourself when a batch must be all-or-nothing. On a timeout the error lists what already ran (and took effect). The owner approves every call and sees the full SQL. What it may change is decided by that account's grants. Default timeout 30s, max 50s.",
             effect: "outward",
             inputSchema: {
                 type: "object",
@@ -333,9 +405,15 @@ export function dbTools(env) {
             const stmts = splitSql(sql, true);
             if (!stmts.length) throw new InputError("no SQL statement found");
             if (stmts.length > 100) throw new InputError("at most 100 statements per call");
+            const out = [];
+            let running = 0;
+            const before = ()=>[
+                    ...out,
+                    `(statement ${running + 1} of ${stmts.length} was running when the time ran out; ${stmts.length - running - 1} after it were not run. Everything reported above has already taken effect: do not re-run it blindly.)`
+                ].join("\n\n");
             const text = await withMysql(env, c, "op", int(a.timeout, 30, 1, 50), async (s)=>{
-                const out = [];
                 for(let i = 0; i < stmts.length; i++){
+                    running = i;
                     const head = stmts.length > 1 ? `-- [${i + 1}/${stmts.length}] ${stmts[i].slice(0, 120).replace(/\s+/g, " ")}\n` : "";
                     try {
                         const sets = await s.query(stmts[i], limitsOf(200, 16 * 1024));
@@ -351,7 +429,7 @@ export function dbTools(env) {
                     }
                 }
                 return out.join("\n\n");
-            });
+            }, before);
             return {
                 conn: c,
                 ...clip(text, OUT.max),
