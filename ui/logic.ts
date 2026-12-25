@@ -50,6 +50,8 @@ export interface LogLine {
   ms: number;
   size: number;
   truncated: boolean;
+  /** 动手前记的那一行，还没有结果：正在跑，或者这次调用中途被打断了 */
+  pending?: boolean;
 }
 
 export interface LogEntry extends LogLine {
@@ -188,7 +190,10 @@ export function draftOf(c: ConnView | undefined, kind: Kind): Record<string, str
   return d;
 }
 
-/** 表单 → 发给后台的连接（空串不发；端口、库号转数字） */
+/**
+ * 表单 → 发给后台的连接（空串不发；端口、库号转数字）。
+ * 填的不是整数（33o6）时原样发过去，让后台说哪里不对——转成 NaN 的话过一遍 JSON 变成 null，后台就悄悄用默认端口存了。
+ */
 export function connOf(d: Record<string, string>, fields: Field[]): Record<string, unknown> {
   const out: Record<string, unknown> = { kind: d.kind, name: (d.name ?? "").trim(), note: d.note ?? "", mode: d.mode === "operate" ? "operate" : "read", disabled: d.disabled === "1" };
   if (d.id) out.id = d.id;
@@ -197,7 +202,7 @@ export function connOf(d: Record<string, string>, fields: Field[]): Record<strin
     if (f.operate && out.mode !== "operate" && !d[f.key]) continue;
     const v = (d[f.key] ?? "").trim();
     if (!v) continue;
-    out[f.key] = f.type === "number" ? Number(v) : v;
+    out[f.key] = f.type === "number" && /^\d+$/.test(v) ? Number(v) : v;
   }
   return out;
 }
@@ -288,4 +293,31 @@ export function probeLine(r: ProbeResult): { level: "ok" | "warn" | "error"; tex
   if (!r.ok) return { level: "error", text: r.error ?? "连不上" };
   if (r.warnings.length) return { level: "warn", text: `连通 · ${fmtMs(r.ms)} · ${r.warnings.length} 条要留意` };
   return { level: "ok", text: `连通 · ${fmtMs(r.ms)}` };
+}
+
+/** 记录的一行是什么状态：还没有回音的归在出错一边，但说法不同 */
+export function logState(e: { ok: boolean; pending?: boolean }): "ok" | "failed" | "pending" {
+  return e.pending ? "pending" : e.ok ? "ok" : "failed";
+}
+
+export const PENDING_TEXT = "还没有回音：正在跑，或者这次调用中途被打断了（命令可能已经在服务器上执行）";
+
+/** 提示怎么显示：出错的不自动消失（句子长、3 秒读不完、过后无处可查），要主人自己关；别的 3.2 秒后收起 */
+export function toastPolicy(level: "ok" | "warn" | "danger" | "info"): { sticky: boolean; role: "alert" | "status" } {
+  return level === "danger" ? { sticky: true, role: "alert" } : { sticky: false, role: "status" };
+}
+
+/** 只认最后一次：几次加载先后发出去，先发的后回来时不能盖掉新的 */
+export function latest(): { next(): number; isCurrent(ticket: number): boolean } {
+  let n = 0;
+  return { next: () => ++n, isCurrent: (ticket) => ticket === n };
+}
+
+/** 把一串紧挨着的触发合成一次：安静了 ms 毫秒才跑 */
+export function debounce(fn: () => void, ms: number): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return () => {
+    clearTimeout(timer);
+    timer = setTimeout(fn, ms);
+  };
 }

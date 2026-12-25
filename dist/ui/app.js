@@ -1,5 +1,6 @@
 import { connect } from "/__deskmate/sdk.js";
-import { connOf, draftOf, fieldsFor, isDirty, slugName, switchKind, todayKey } from "./logic.js";
+import { ICONS } from "./icons.js";
+import { connOf, debounce, draftOf, fieldsFor, isDirty, latest, slugName, switchKind, todayKey, toastPolicy } from "./logic.js";
 import { renderApp, renderConfirm, renderEditor } from "./view.js";
 const app = document.getElementById("app");
 const modal = document.getElementById("modal-root");
@@ -34,22 +35,37 @@ function applyTheme(t) {
     for (const [k, v] of Object.entries(t.vars))if (k.startsWith("--")) document.documentElement.style.setProperty(k, v);
 }
 function toast(text, level = "info") {
+    const policy = toastPolicy(level);
     const el = document.createElement("div");
     el.className = `toast ${level}`;
-    el.setAttribute("role", "status");
-    el.textContent = text;
-    toasts.appendChild(el);
-    setTimeout(()=>{
+    el.setAttribute("role", policy.role);
+    const words = document.createElement("span");
+    words.textContent = text;
+    el.appendChild(words);
+    const leave = ()=>{
         el.style.transition = "opacity 140ms ease-in, transform 140ms ease-in";
         el.style.opacity = "0";
         el.style.transform = "translateY(6px)";
         setTimeout(()=>el.remove(), 160);
-    }, 3200);
+    };
+    if (policy.sticky) {
+        const close = document.createElement("button");
+        close.type = "button";
+        close.className = "icon-btn xs toast-close";
+        close.title = "关闭";
+        close.setAttribute("aria-label", "关闭这条提示");
+        close.innerHTML = ICONS.close;
+        close.addEventListener("click", leave);
+        el.appendChild(close);
+    } else setTimeout(leave, 3200);
+    toasts.appendChild(el);
 }
 let reveal;
+const narrow = window.matchMedia("(max-width: 819.98px)");
 function render() {
     const active = document.activeElement;
     const key = active?.dataset?.field ?? (active?.dataset?.pw ? `pw:${active.dataset.pw}` : undefined);
+    const picker = !key && active && app.contains(active) && active.dataset?.log ? `[data-log="${CSS.escape(active.dataset.log)}"]` : undefined;
     const sel = key && "selectionStart" in active ? [
         active.selectionStart,
         active.selectionEnd
@@ -74,6 +90,11 @@ function render() {
     if (btn) app.querySelector(btn)?.focus({
         preventScroll: true
     });
+    if (picker) app.querySelector(picker)?.focus({
+        preventScroll: true
+    });
+    const main = app.querySelector(".main");
+    if (main) main.inert = state.tab === "log" && !!state.log.detail && narrow.matches;
     const live = state.editor ? dialogRoot.querySelector(".dlg-backdrop:not(.closing)") : app;
     if (key && live) {
         const el = live.querySelector(key.startsWith("pw:") ? `[data-pw="${key.slice(3)}"]` : `[data-field="${key}"]`);
@@ -144,7 +165,7 @@ function topLayer() {
 const dirty = (e)=>isDirty(e, e.initial);
 function dismissEditor(askFirst) {
     const e = state.editor;
-    if (!e) return;
+    if (!e || e.saving) return;
     if (askFirst && dirty(e)) {
         ask({
             title: "放弃没保存的修改？",
@@ -161,19 +182,25 @@ function dismissEditor(askFirst) {
     state.editor = null;
     render();
 }
+const connLoads = latest();
+const logLoads = latest();
 async function loadConns() {
+    const mine = connLoads.next();
     try {
         const r = await call("list");
+        if (!connLoads.isCurrent(mine)) return;
         state.conns = r.connections;
         state.loaded = true;
         state.loadError = undefined;
         if (state.editor && !state.editor.isNew && !state.conns.some((c)=>c.id === state.editor?.draft.id)) state.editor = null;
     } catch (e) {
+        if (!connLoads.isCurrent(mine)) return;
         state.loadError = `连接清单没取到：${msg(e)}`;
     }
     render();
 }
 async function loadLog() {
+    const mine = logLoads.next();
     try {
         const [d, l] = await Promise.all([
             call("logDays"),
@@ -183,14 +210,18 @@ async function loadLog() {
                 failedOnly: state.log.failedOnly
             })
         ]);
+        if (!logLoads.isCurrent(mine)) return;
         state.log.days = d.days.includes(todayKey()) ? d.days : [
             todayKey(),
             ...d.days
         ];
         state.log.entries = l.entries;
+        state.log.more = typeof l.more === "number" ? l.more : 0;
         state.log.loaded = true;
+        state.log.error = undefined;
     } catch (e) {
-        toast(`调用记录没取到：${msg(e)}`, "danger");
+        if (!logLoads.isCurrent(mine)) return;
+        state.log.error = `调用记录没取到：${msg(e)}`;
     }
     render();
 }
@@ -340,6 +371,7 @@ const actions = {
         const e = state.editor;
         const to = el.dataset.kind;
         if (!e?.isNew || !to || to === e.kind) return;
+        if (e.testing || e.saving) return;
         const next = switchKind(e, to);
         const initial = switchKind({
             kind: e.kind,
@@ -358,7 +390,9 @@ const actions = {
             ...next,
             initial,
             probe: undefined,
-            error: undefined
+            error: undefined,
+            testing: false,
+            saving: false
         };
         render();
         dialogRoot.querySelector(`[data-act="kind"][data-kind="${to}"]`)?.focus();
@@ -549,12 +583,24 @@ async function main() {
     bind();
     render();
     ctx.onMessage("infra.changed", ()=>void loadConns());
-    ctx.onMessage("infra.logged", ()=>{
+    const refreshLog = debounce(()=>{
         if (state.tab === "log" && state.log.day === todayKey()) void loadLog();
-    });
+    }, 300);
+    ctx.onMessage("infra.logged", refreshLog);
+    narrow.addEventListener("change", ()=>render());
     await loadConns();
     call("sshHosts").then((r)=>{
         state.sshHosts = r.hosts;
     }).catch(()=>{});
 }
-void main();
+main().catch((e)=>{
+    app.innerHTML = "";
+    const box = document.createElement("div");
+    box.className = "empty";
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.setAttribute("role", "alert");
+    p.textContent = `这一页没起来：${msg(e)}。关掉重开试试`;
+    box.appendChild(p);
+    app.appendChild(box);
+});

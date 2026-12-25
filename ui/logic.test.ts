@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type ConnView, connOf, dialogTitle, draftOf, esc, fieldsFor, type FormState, groupByKind, isDirty, probeLine, slugName, switchKind } from "./logic.ts";
+import { type ConnView, connOf, debounce, dialogTitle, draftOf, esc, fieldsFor, type FormState, groupByKind, isDirty, latest, logState, probeLine, slugName, switchKind, toastPolicy } from "./logic.ts";
 
 const conn = (o: Partial<ConnView>): ConnView =>
   ({ id: "c1", kind: "server", kindLabel: "", name: "a", note: "", mode: "read", disabled: false, address: "", passwords: [], host: "h", updatedAt: 0, ...o }) as ConnView;
@@ -94,4 +94,53 @@ test("弹窗标题：添加按种类，编辑写名字", () => {
   assert.equal(dialogTitle(true, "server", ""), "添加服务器");
   assert.equal(dialogTitle(true, "redis", "x"), "添加 Redis");
   assert.equal(dialogTitle(false, "mysql", "orders-db"), "编辑 orders-db");
+});
+
+test("端口、库号填的不是整数：原样发给后台（让它报错），不悄悄变成默认值", () => {
+  const out = connOf({ ...draftOf(undefined, "mysql"), name: "db", host: "h", user: "u", port: "33o6" }, fieldsFor("mysql", []));
+  assert.equal(out.port, "33o6");
+  // 过一遍 JSON 也还在（NaN 会变成 null，后台就当没填、用了 3306）
+  assert.equal(JSON.parse(JSON.stringify(out)).port, "33o6");
+  assert.equal(connOf({ ...draftOf(undefined, "mysql"), port: "3307" }, fieldsFor("mysql", [])).port, 3307);
+  assert.equal(connOf({ ...draftOf(undefined, "redis"), db: "abc" }, fieldsFor("redis", [])).db, "abc");
+  assert.equal(connOf({ ...draftOf(undefined, "redis"), db: " 2 " }, fieldsFor("redis", [])).db, 2);
+  assert.equal(connOf({ ...draftOf(undefined, "mysql"), port: "1e3" }, fieldsFor("mysql", [])).port, "1e3");
+});
+
+test("提示：出错的不自动消失、按 alert 报；别的 3 秒多收起", () => {
+  assert.deepEqual(toastPolicy("danger"), { sticky: true, role: "alert" });
+  for (const level of ["ok", "warn", "info"] as const) assert.deepEqual(toastPolicy(level), { sticky: false, role: "status" });
+});
+
+test("只认最后一次加载：先发的后回来不算数", () => {
+  const loads = latest();
+  const a = loads.next();
+  const b = loads.next();
+  assert.equal(loads.isCurrent(a), false);
+  assert.equal(loads.isCurrent(b), true);
+  const c = loads.next();
+  assert.equal(loads.isCurrent(b), false);
+  assert.equal(loads.isCurrent(c), true);
+});
+
+test("一串紧挨着的触发合成一次", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let runs = 0;
+  const poke = debounce(() => runs++, 300);
+  for (let i = 0; i < 10; i++) {
+    poke();
+    t.mock.timers.tick(100);
+  }
+  assert.equal(runs, 0, "一直有新的来，还没跑");
+  t.mock.timers.tick(300);
+  assert.equal(runs, 1);
+  poke();
+  t.mock.timers.tick(300);
+  assert.equal(runs, 2);
+});
+
+test("记录的状态：还没有回音的不算成功也不算普通的出错", () => {
+  assert.equal(logState({ ok: true }), "ok");
+  assert.equal(logState({ ok: false }), "failed");
+  assert.equal(logState({ ok: false, pending: true }), "pending");
 });

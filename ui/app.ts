@@ -5,7 +5,8 @@
  */
 // @ts-expect-error 由 Deskmate 插件宿主在运行时提供
 import { connect } from "/__deskmate/sdk.js";
-import { type ConnView, connOf, draftOf, fieldsFor, isDirty, type Kind, type LogEntry, type LogLine, type ProbeResult, slugName, switchKind, todayKey } from "./logic.ts";
+import { ICONS } from "./icons.ts";
+import { type ConnView, connOf, debounce, draftOf, fieldsFor, isDirty, type Kind, latest, type LogEntry, type LogLine, type ProbeResult, slugName, switchKind, todayKey, toastPolicy } from "./logic.ts";
 import { type Editor, renderApp, renderConfirm, renderEditor, type State } from "./view.ts";
 
 interface HostTheme {
@@ -49,26 +50,45 @@ function applyTheme(t: HostTheme | undefined) {
 }
 
 function toast(text: string, level: "ok" | "warn" | "danger" | "info" = "info") {
+  const policy = toastPolicy(level);
   const el = document.createElement("div");
   el.className = `toast ${level}`;
-  el.setAttribute("role", "status");
-  el.textContent = text;
-  toasts.appendChild(el);
-  setTimeout(() => {
+  el.setAttribute("role", policy.role);
+  const words = document.createElement("span");
+  words.textContent = text;
+  el.appendChild(words);
+  const leave = () => {
     el.style.transition = "opacity 140ms ease-in, transform 140ms ease-in";
     el.style.opacity = "0";
     el.style.transform = "translateY(6px)";
     setTimeout(() => el.remove(), 160);
-  }, 3200);
+  };
+  if (policy.sticky) {
+    // 出错的话留着，主人看完自己关：句子长（「x、y 经过这台服务器，先改掉它们」），过后也没有别处可查
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "icon-btn xs toast-close";
+    close.title = "关闭";
+    close.setAttribute("aria-label", "关闭这条提示");
+    close.innerHTML = ICONS.close;
+    close.addEventListener("click", leave);
+    el.appendChild(close);
+  } else setTimeout(leave, 3200);
+  toasts.appendChild(el);
 }
 
 /** 下一次重画后要滚到看得见的元素 */
 let reveal: string | undefined;
 
+/** 窄到详情盖住列表的宽度（和 infra.css 里的断点一致） */
+const narrow = window.matchMedia("(max-width: 819.98px)");
+
 /** 重画整页和开着的弹窗；正在输入的框保住焦点和光标 */
 function render() {
   const active = document.activeElement as HTMLInputElement | null;
   const key = active?.dataset?.field ?? (active?.dataset?.pw ? `pw:${active.dataset.pw}` : undefined);
+  // 记录页顶上的两个下拉框：选完整页重画，焦点要还回去，不然键盘得从头 Tab
+  const picker = !key && active && app.contains(active) && active.dataset?.log ? `[data-log="${CSS.escape(active.dataset.log)}"]` : undefined;
   const sel = key && "selectionStart" in active! ? [active!.selectionStart, active!.selectionEnd] : undefined;
   // 焦点在按钮上（比如刚关了弹窗、回到「+」）：重画后按 data-act / data-id / data-kind / data-tab 找回同一个
   const btn = !key && active && app.contains(active) && active.dataset?.act ? actSelector(active) : undefined;
@@ -84,6 +104,10 @@ function render() {
     reveal = undefined;
   }
   if (btn) app.querySelector<HTMLElement>(btn)?.focus({ preventScroll: true });
+  if (picker) app.querySelector<HTMLElement>(picker)?.focus({ preventScroll: true });
+  // 窄的时候详情盖在列表上面：底下的列表不该还能 Tab 到、被读屏读到
+  const main = app.querySelector<HTMLElement>(".main");
+  if (main) main.inert = state.tab === "log" && !!state.log.detail && narrow.matches;
   // 焦点只还给还开着的那一层：弹窗正在淡出时里面的框不算
   const live = state.editor ? dialogRoot.querySelector<HTMLElement>(".dlg-backdrop:not(.closing)") : app;
   if (key && live) {
@@ -168,7 +192,8 @@ const dirty = (e: Editor) => isDirty(e, e.initial);
 /** 关弹窗：改过的先问一句（Esc、右上角的关闭）；「取消」按钮直接关 */
 function dismissEditor(askFirst: boolean) {
   const e = state.editor;
-  if (!e) return;
+  // 正在保存时不关：关了之后保存要是失败，报错写在已经丢掉的表单上，主人会以为存好了
+  if (!e || e.saving) return;
   if (askFirst && dirty(e)) {
     ask({ title: "放弃没保存的修改？", desc: "这次填的内容不会保存。", ok: "放弃", cancel: "继续编辑", danger: true }, async () => {
       state.editor = null;
@@ -180,31 +205,45 @@ function dismissEditor(askFirst: boolean) {
   render();
 }
 
+const connLoads = latest();
+const logLoads = latest();
+
 async function loadConns() {
+  const mine = connLoads.next();
   try {
     const r = await call<{ connections: ConnView[] }>("list");
+    if (!connLoads.isCurrent(mine)) return;
     state.conns = r.connections;
     state.loaded = true;
     state.loadError = undefined;
     // 被别处删掉的连接：关掉它的编辑
     if (state.editor && !state.editor.isNew && !state.conns.some((c) => c.id === state.editor?.draft.id)) state.editor = null;
   } catch (e) {
+    if (!connLoads.isCurrent(mine)) return;
+    // 留在列表上方直到下一次成功：第一次之后的刷新失败时，下面的列表是旧的
     state.loadError = `连接清单没取到：${msg(e)}`;
   }
   render();
 }
 
 async function loadLog() {
+  // 快速切日期、切连接，或一串新调用到来：先发的请求后回来时不盖掉新的选择
+  const mine = logLoads.next();
   try {
     const [d, l] = await Promise.all([
       call<{ days: string[] }>("logDays"),
-      call<{ entries: LogLine[] }>("log", { day: state.log.day, conn: state.log.conn || undefined, failedOnly: state.log.failedOnly }),
+      call<{ entries: LogLine[]; more?: number }>("log", { day: state.log.day, conn: state.log.conn || undefined, failedOnly: state.log.failedOnly }),
     ]);
+    if (!logLoads.isCurrent(mine)) return;
     state.log.days = d.days.includes(todayKey()) ? d.days : [todayKey(), ...d.days];
     state.log.entries = l.entries;
+    state.log.more = typeof l.more === "number" ? l.more : 0;
     state.log.loaded = true;
+    state.log.error = undefined;
   } catch (e) {
-    toast(`调用记录没取到：${msg(e)}`, "danger");
+    if (!logLoads.isCurrent(mine)) return;
+    // 写在页面上、带重试，直到下一次成功（第一次就失败时不能一直是骨架屏）
+    state.log.error = `调用记录没取到：${msg(e)}`;
   }
   render();
 }
@@ -331,9 +370,11 @@ const actions: Record<string, (el: HTMLElement) => void | Promise<void>> = {
     const e = state.editor;
     const to = el.dataset.kind as Kind;
     if (!e?.isNew || !to || to === e.kind) return;
+    // 正在测试、保存时不切（按钮也是禁用的）：那次测试的结果会写回旧的表单，新表单的「测试」就一直转下去
+    if (e.testing || e.saving) return;
     const next = switchKind(e, to);
     const initial = switchKind({ kind: e.kind, draft: e.initial, pw: { read: "", op: "" }, clear: { read: false, op: false } }, to).draft;
-    state.editor = { ...e, ...next, initial, probe: undefined, error: undefined };
+    state.editor = { ...e, ...next, initial, probe: undefined, error: undefined, testing: false, saving: false };
     render();
     dialogRoot.querySelector<HTMLElement>(`[data-act="kind"][data-kind="${to}"]`)?.focus();
   },
@@ -521,9 +562,12 @@ async function main() {
   bind();
   render();
   ctx.onMessage("infra.changed", () => void loadConns());
-  ctx.onMessage("infra.logged", () => {
+  // 一串调用连着来（agent 一口气查十几样）：合成一次再读记录，不是来一条读一遍整天的文件
+  const refreshLog = debounce(() => {
     if (state.tab === "log" && state.log.day === todayKey()) void loadLog();
-  });
+  }, 300);
+  ctx.onMessage("infra.logged", refreshLog);
+  narrow.addEventListener("change", () => render());
   await loadConns();
   call<{ hosts: string[] }>("sshHosts")
     .then((r) => {
@@ -532,4 +576,15 @@ async function main() {
     .catch(() => {});
 }
 
-void main();
+// 没连上宿主、起头哪一步抛了错：页面不能是一片空白
+main().catch((e) => {
+  app.innerHTML = "";
+  const box = document.createElement("div");
+  box.className = "empty";
+  const p = document.createElement("p");
+  p.className = "muted";
+  p.setAttribute("role", "alert");
+  p.textContent = `这一页没起来：${msg(e)}。关掉重开试试`;
+  box.appendChild(p);
+  app.appendChild(box);
+});

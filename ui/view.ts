@@ -17,7 +17,9 @@ import {
   type Kind,
   type LogEntry,
   type LogLine,
+  logState,
   OPERATE_TOOLS,
+  PENDING_TEXT,
   type ProbeResult,
   probeLine,
   TOOL_TITLE,
@@ -45,6 +47,10 @@ export interface LogState {
   entries: LogLine[];
   loaded: boolean;
   detail: LogEntry | null;
+  /** 这一天超过上限、没给的更早的条数 */
+  more?: number;
+  /** 最近一次加载没成的原因；下一次成了清掉 */
+  error?: string;
 }
 
 export interface State {
@@ -75,7 +81,7 @@ export function renderApp(s: State): string {
     <div class="top-actions">${s.tab === "conns" ? iconBtn("new", ICONS.plus, "添加连接", 'data-kind="server" aria-haspopup="dialog"') : renderLogTools(s.log, s.conns)}</div>
   </header>
   <div class="body${side ? " has-side" : ""}">
-    <main class="main" ${side ? 'aria-hidden-narrow="true"' : ""}>${s.tab === "conns" ? renderConns(s) : renderLog(s.log)}</main>
+    <main class="main">${s.tab === "conns" ? renderConns(s) : renderLog(s.log)}</main>
     ${side ? `<aside class="side">${side}</aside>` : ""}
   </div>
   <datalist id="ssh-hosts">${s.sshHosts.map((h) => `<option value="${esc(h)}"></option>`).join("")}</datalist>`;
@@ -83,10 +89,14 @@ export function renderApp(s: State): string {
 
 /* ───────── 连接 ───────── */
 
+/** 加载没成的那一条：留到下一次成了为止，带一个重试（列表可能是旧的） */
+const loadError = (text: string | undefined, act: string) =>
+  text ? `<p class="load-error" role="alert">${ICONS.error}<span>${esc(text)}</span>${iconBtn(act, ICONS.refresh, "重试", "", "xs")}</p>` : "";
+
 function renderConns(s: State): string {
   if (!s.loaded) return s.loadError ? `<div class="empty"><p class="muted">${esc(s.loadError)}</p>${iconBtn("reload", ICONS.refresh, "重试")}</div>` : `<div class="skel-list">${'<div class="skel-row"></div>'.repeat(3)}</div>`;
   if (!s.conns.length)
-    return `<div class="empty">
+    return `${loadError(s.loadError, "reload")}<div class="empty">
       <div class="empty-mark">${ICONS.serverLg}</div>
       <h2>还没有连接</h2>
       <p class="muted">加一台服务器、一个库或一个 Redis，再到项目设置的「资源」里勾上，那个项目里的 AI 就能查了。默认只读；要让 AI 改东西，单独给连接打开「可操作」，每次都会先问你。</p>
@@ -95,7 +105,7 @@ function renderConns(s: State): string {
   const groups = (["server", "mysql", "redis"] as Kind[])
     .map((kind) => ({ kind, items: s.conns.filter((c) => c.kind === kind).sort((a, b) => a.name.localeCompare(b.name)) }))
     .filter((g) => g.items.length);
-  return `<p class="banner">${ICONS.info}<span>连接要在<b>项目设置 → 资源</b>里勾选，那个项目的对话才用得上；没勾的项目里，AI 看不到它。</span></p>
+  return `${loadError(s.loadError, "reload")}<p class="banner">${ICONS.info}<span>连接要在<b>项目设置 → 资源</b>里勾选，那个项目的对话才用得上；没勾的项目里，AI 看不到它。</span></p>
   ${groups
     .map(
       (g) => `<section class="group">
@@ -118,7 +128,7 @@ function renderRow(s: State, c: ConnView): string {
   const line = p ? probeLine(p) : undefined;
   const open = s.expanded[c.id];
   return `<li class="row${selected ? " selected" : ""}${c.disabled ? " disabled" : ""}">
-    <button type="button" class="row-main" data-act="edit" data-id="${c.id}" aria-label="编辑 ${esc(c.name)}">
+    <button type="button" class="row-main" data-act="edit" data-id="${esc(c.id)}" aria-label="编辑 ${esc(c.name)}">
       <span class="row-icon">${KIND_ICON[c.kind]}</span>
       <span class="row-text">
         <span class="row-name"><b class="mono">${esc(c.name)}</b>${modeBadge(c)}</span>
@@ -127,10 +137,10 @@ function renderRow(s: State, c: ConnView): string {
       </span>
     </button>
     <span class="row-actions">
-      ${iconBtn("test", testing ? `<span class="spin">${ICONS.refresh}</span>` : ICONS.plug, "测试连接", `data-id="${c.id}"${testing ? " disabled" : ""}`)}
-      ${iconBtn("delete", ICONS.trash, "删除", `data-id="${c.id}"`)}
+      ${iconBtn("test", testing ? `<span class="spin">${ICONS.refresh}</span>` : ICONS.plug, "测试连接", `data-id="${esc(c.id)}"${testing ? " disabled" : ""}`)}
+      ${iconBtn("delete", ICONS.trash, "删除", `data-id="${esc(c.id)}"`)}
     </span>
-    ${line ? `<button type="button" class="probe-line ${line.level}" data-act="expand" data-id="${c.id}" aria-expanded="${!!open}">${line.level === "ok" ? ICONS.check : line.level === "warn" ? ICONS.alert : ICONS.error}<span>${esc(line.text)}</span></button>${open && p ? renderProbe(p, false) : ""}` : ""}
+    ${line ? `<button type="button" class="probe-line ${line.level}" data-act="expand" data-id="${esc(c.id)}" aria-expanded="${!!open}">${line.level === "ok" ? ICONS.check : line.level === "warn" ? ICONS.alert : ICONS.error}<span>${esc(line.text)}</span></button>${open && p ? renderProbe(p, false) : ""}` : ""}
   </li>`;
 }
 
@@ -185,7 +195,7 @@ export function renderEditor(s: State, e: Editor): string {
     <header class="editor-head">
       <span class="row-icon">${KIND_ICON[e.kind]}</span>
       <h2 id="dlg-title">${esc(dialogTitle(e.isNew, e.kind, e.isNew ? "" : (s.conns.find((c) => c.id === e.draft.id)?.name ?? e.draft.name ?? "")))}</h2>
-      ${iconBtn("dismiss", ICONS.close, "关闭")}
+      ${iconBtn("dismiss", ICONS.close, "关闭", e.saving ? "disabled" : "")}
     </header>
     <div class="editor-body">
       ${
@@ -193,7 +203,8 @@ export function renderEditor(s: State, e: Editor): string {
           ? `<div class="field">
         <span class="label" id="kind-label">类型</span>
         <div class="seg kinds" role="radiogroup" aria-labelledby="kind-label">${KINDS.map(
-          (k) => `<button type="button" role="radio" data-act="kind" data-kind="${k.kind}" aria-checked="${k.kind === e.kind}" tabindex="${k.kind === e.kind ? 0 : -1}">${KIND_ICON[k.kind]}${k.label}</button>`,
+          // 正在测试、保存时不让切：切了之后那次测试的结果回到旧的表单上，新表单的「测试」会一直转
+          (k) => `<button type="button" role="radio" data-act="kind" data-kind="${k.kind}" aria-checked="${k.kind === e.kind}" tabindex="${k.kind === e.kind ? 0 : -1}"${busy ? " disabled" : ""}>${KIND_ICON[k.kind]}${k.label}</button>`,
         ).join("")}</div>
       </div>`
           : ""
@@ -230,7 +241,7 @@ export function renderEditor(s: State, e: Editor): string {
     <footer class="editor-foot">
       ${iconBtn("test-draft", e.testing ? `<span class="spin">${ICONS.refresh}</span>` : ICONS.plug, "用现在填的测试连接（不保存）", busy ? "disabled" : "", "secondary md")}
       <span class="grow"></span>
-      <button type="button" class="text-btn" data-act="cancel-editor">取消</button>
+      <button type="button" class="text-btn" data-act="cancel-editor" ${e.saving ? "disabled" : ""}>取消</button>
       <button type="submit" class="text-btn primary" ${busy ? "disabled" : ""}>${e.saving ? "正在保存…" : "保存"}</button>
     </footer>
   </form>`;
@@ -240,29 +251,32 @@ export function renderEditor(s: State, e: Editor): string {
 
 function renderLogTools(l: LogState, conns: ConnView[]): string {
   const days = l.days.length ? l.days : [l.day];
-  return `<select class="compact" data-log="day" aria-label="哪一天">${days.map((d) => `<option value="${d}"${d === l.day ? " selected" : ""}>${dayLabel(d)}</option>`).join("")}</select>
-    <select class="compact" data-log="conn" aria-label="哪个连接"><option value="">全部连接</option>${conns.map((c) => `<option value="${c.id}"${c.id === l.conn ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
+  return `<select class="compact" data-log="day" aria-label="哪一天">${days.map((d) => `<option value="${esc(d)}"${d === l.day ? " selected" : ""}>${esc(dayLabel(d))}</option>`).join("")}</select>
+    <select class="compact" data-log="conn" aria-label="哪个连接"><option value="">全部连接</option>${conns.map((c) => `<option value="${esc(c.id)}"${c.id === l.conn ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
     <label class="check"><button type="button" class="switch sm" role="switch" data-act="failed-only" aria-checked="${l.failedOnly}" aria-label="只看出错的"><span class="switch-thumb"></span></button><span>只看出错</span></label>
     ${iconBtn("log-refresh", ICONS.refresh, "刷新")}
     ${iconBtn("log-clear", ICONS.trash, "清空全部记录")}`;
 }
 
 function renderLog(l: LogState): string {
-  if (!l.loaded) return `<div class="skel-list">${'<div class="skel-row short"></div>'.repeat(5)}</div>`;
+  // 第一次就没取到：不能一直是骨架屏
+  if (!l.loaded) return l.error ? `<div class="empty"><p class="muted">${esc(l.error)}</p>${iconBtn("log-refresh", ICONS.refresh, "重试")}</div>` : `<div class="skel-list">${'<div class="skel-row short"></div>'.repeat(5)}</div>`;
   if (!l.entries.length)
-    return `<div class="empty"><div class="empty-mark">${ICONS.history}</div><h2>${l.failedOnly ? "没有出错的调用" : "这天还没有调用"}</h2><p class="muted">AI 每用一次这里的工具记一行：哪个对话、哪个连接、什么命令或 SQL、花了多久、回了多少。留 30 天。</p></div>`;
-  return `<ul class="log" role="list">${l.entries
-    .map(
-      (e) => `<li><button type="button" class="log-row${l.detail?.id === e.id ? " selected" : ""}${e.ok ? "" : " failed"}" data-act="log-open" data-id="${e.id}">
+    return `${loadError(l.error, "log-refresh")}<div class="empty"><div class="empty-mark">${ICONS.history}</div><h2>${l.failedOnly ? "没有出错的调用" : "这天还没有调用"}</h2><p class="muted">AI 每用一次这里的工具记一行：哪个对话、哪个连接、什么命令或 SQL、花了多久、回了多少。留 30 天。</p></div>`;
+  return `${loadError(l.error, "log-refresh")}<ul class="log" role="list">${l.entries
+    .map((e) => {
+      const st = logState(e);
+      const sum = st === "pending" ? `${e.summary}${e.summary ? " · " : ""}还没有回音` : e.ok ? e.summary : (e.error ?? e.summary);
+      return `<li><button type="button" class="log-row${l.detail?.id === e.id ? " selected" : ""}${st === "ok" ? "" : ` ${st}`}" data-act="log-open" data-id="${esc(e.id)}">
       <span class="log-time num">${clock(e.at)}</span>
       <span class="log-tool${OPERATE_TOOLS.has(e.tool) ? " op" : ""}">${esc(TOOL_TITLE[e.tool] ?? e.tool)}</span>
       <span class="log-conn mono">${esc(e.connName ?? "—")}</span>
-      <span class="log-sum mono">${esc(e.ok ? e.summary : e.error ?? e.summary)}</span>
-      <span class="log-meta num">${fmtMs(e.ms)}${e.truncated ? " · 截断" : ""}</span>
-      <span class="log-state" aria-label="${e.ok ? "成功" : "出错"}">${e.ok ? "" : ICONS.error}</span>
-    </button></li>`,
-    )
-    .join("")}</ul>`;
+      <span class="log-sum mono">${esc(sum)}</span>
+      <span class="log-meta num">${st === "pending" ? "" : fmtMs(e.ms)}${e.truncated ? " · 截断" : ""}</span>
+      <span class="log-state" aria-label="${st === "ok" ? "成功" : st === "pending" ? "还没有回音" : "出错"}">${st === "ok" ? "" : st === "pending" ? ICONS.alert : ICONS.error}</span>
+    </button></li>`;
+    })
+    .join("")}</ul>${l.more ? `<p class="log-more muted">这一天还有 ${l.more} 条更早的没显示</p>` : ""}`;
 }
 
 function renderLogDetail(e: LogEntry): string {
@@ -277,7 +291,7 @@ function renderLogDetail(e: LogEntry): string {
       <dl class="meta">
         <dt>时间</dt><dd class="num">${new Date(e.at).toLocaleString("zh-CN", { hour12: false })}</dd>
         <dt>连接</dt><dd class="mono">${esc(e.connName ?? "—")}</dd>
-        <dt>结果</dt><dd>${e.ok ? `<span class="ok-text">成功</span>` : `<span class="err-text">出错</span>`} · ${fmtMs(e.ms)} · ${fmtSize(e.size)}${e.truncated ? " · 截断了" : ""}</dd>
+        <dt>结果</dt><dd>${e.pending ? `<span class="warn-text">${esc(PENDING_TEXT)}</span>` : `${e.ok ? `<span class="ok-text">成功</span>` : `<span class="err-text">出错</span>`} · ${fmtMs(e.ms)} · ${fmtSize(e.size)}${e.truncated ? " · 截断了" : ""}`}</dd>
         ${e.session ? `<dt>对话</dt><dd class="mono">${esc(e.session)}</dd>` : ""}
       </dl>
       <section class="block"><h4>参数${iconBtn("copy", ICONS.copy, "复制参数", 'data-copy="args"', "xs")}</h4><pre class="mono">${esc(JSON.stringify(e.args, null, 2))}</pre></section>

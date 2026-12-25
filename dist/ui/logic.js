@@ -337,7 +337,7 @@ export function connOf(d, fields) {
         if (f.operate && out.mode !== "operate" && !d[f.key]) continue;
         const v = (d[f.key] ?? "").trim();
         if (!v) continue;
-        out[f.key] = f.type === "number" ? Number(v) : v;
+        out[f.key] = f.type === "number" && /^\d+$/.test(v) ? Number(v) : v;
     }
     return out;
 }
@@ -417,5 +417,32 @@ export function probeLine(r) {
     return {
         level: "ok",
         text: `连通 · ${fmtMs(r.ms)}`
+    };
+}
+export function logState(e) {
+    return e.pending ? "pending" : e.ok ? "ok" : "failed";
+}
+export const PENDING_TEXT = "还没有回音：正在跑，或者这次调用中途被打断了（命令可能已经在服务器上执行）";
+export function toastPolicy(level) {
+    return level === "danger" ? {
+        sticky: true,
+        role: "alert"
+    } : {
+        sticky: false,
+        role: "status"
+    };
+}
+export function latest() {
+    let n = 0;
+    return {
+        next: ()=>++n,
+        isCurrent: (ticket)=>ticket === n
+    };
+}
+export function debounce(fn, ms) {
+    let timer;
+    return ()=>{
+        clearTimeout(timer);
+        timer = setTimeout(fn, ms);
     };
 }
